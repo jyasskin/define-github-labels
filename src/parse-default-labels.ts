@@ -2,6 +2,8 @@
 
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import { load } from 'cheerio';
+import type { CheerioAPI } from 'cheerio';
 import { quoteForLog, readStdinOrFile, writeCliError } from './cli-utils.ts';
 import type { CliReadableStream, WritableTextStream } from './cli-utils.ts';
 import { addUniqueLabelSpec, normalizeLabelSpec } from './label-types.ts';
@@ -20,352 +22,11 @@ export interface ParseCliIO {
   writeFile?: (path: string, content: string) => Promise<void>;
 }
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  AMP: '&',
-  GT: '>',
-  LT: '<',
-  NBSP: '\u00a0',
-  QUOT: '"',
-  amp: '&',
-  apos: "'",
-  gt: '>',
-  lt: '<',
-  nbsp: '\u00a0',
-  quot: '"',
-};
-
-const ENTITY_PATTERN = /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/g;
-const FORM_CLOSE_PATTERN = /<\/form\s*>/i;
-const SPAN_CLOSE_PATTERN = /<\/span\s*>/i;
-
-function isAsciiWhitespace(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
-}
-
-function isAsciiLetter(ch: string): boolean {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-}
-
-function isTagNameChar(ch: string): boolean {
-  return isAsciiLetter(ch) || (ch >= '0' && ch <= '9') || ch === ':' || ch === '-';
-}
-
-function isAttrNameStart(ch: string): boolean {
-  return isAsciiLetter(ch) || ch === '_' || ch === ':';
-}
-
-function isAttrNameChar(ch: string): boolean {
-  return isAttrNameStart(ch) || (ch >= '0' && ch <= '9') || ch === '.' || ch === '-';
-}
-
-function isDecodableHtmlCodePoint(codePoint: number): boolean {
-  if (!Number.isInteger(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) {
-    return false;
-  }
-  if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
-    return false;
-  }
-  if (codePoint < 0x20 && codePoint !== 0x09 && codePoint !== 0x0a && codePoint !== 0x0d) {
-    return false;
-  }
-  if (codePoint === 0x7f || (codePoint >= 0x80 && codePoint <= 0x9f)) {
-    return false;
-  }
-  return true;
-}
-
-/**
- * Decodes HTML numeric character references and core named entities
- * (`amp`, `apos`, `gt`, `lt`, `nbsp`, `quot`, plus HTML5 legacy uppercase
- * `AMP`, `GT`, `LT`, `NBSP`, `QUOT`) in a single pass.
- */
-export function decodeBasicHtmlEntities(input: string): string {
-  return input.replace(ENTITY_PATTERN, (fullMatch, dec?: string, hex?: string, named?: string) => {
-    if (dec !== undefined) {
-      const codePoint = Number.parseInt(dec, 10);
-      return isDecodableHtmlCodePoint(codePoint) ? String.fromCodePoint(codePoint) : fullMatch;
-    }
-    if (hex !== undefined) {
-      const codePoint = Number.parseInt(hex, 16);
-      return isDecodableHtmlCodePoint(codePoint) ? String.fromCodePoint(codePoint) : fullMatch;
-    }
-    if (named !== undefined) {
-      return Object.hasOwn(NAMED_ENTITIES, named) ? (NAMED_ENTITIES[named] ?? fullMatch) : fullMatch;
-    }
-    return fullMatch;
-  });
-}
-
-function findTagEnd(html: string, tagStart: number): number {
-  let quote: '"' | "'" | null = null;
-  for (let i = tagStart + 1; i < html.length; i += 1) {
-    const ch = html[i]!;
-    if (quote !== null) {
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '>') {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function matchRawTextTag(html: string, ltIndex: number): 'script' | 'style' | undefined {
-  for (const tag of ['script', 'style'] as const) {
-    const end = ltIndex + 1 + tag.length;
-    if (html.slice(ltIndex + 1, end).toLowerCase() === tag) {
-      if (end === html.length) {
-        return tag;
-      }
-      const next = html[end]!;
-      if (isAsciiWhitespace(next) || next === '>' || next === '/') {
-        return tag;
-      }
-    }
-  }
-  return undefined;
-}
-
-function findRawTextCloseEnd(html: string, start: number, tagName: 'script' | 'style'): number {
-  let pos = start;
-  while (pos < html.length) {
-    const closeStart = html.indexOf('</', pos);
-    if (closeStart === -1) {
-      return html.length;
-    }
-    const nameStart = closeStart + 2;
-    const nameEnd = nameStart + tagName.length;
-    if (html.slice(nameStart, nameEnd).toLowerCase() === tagName) {
-      const boundary = nameEnd < html.length ? html[nameEnd]! : '';
-      if (isAsciiWhitespace(boundary) || boundary === '>' || boundary === '/') {
-        const gt = html.indexOf('>', nameEnd);
-        return gt === -1 ? html.length : gt + 1;
-      }
-    }
-    pos = closeStart + 2;
-  }
-  return html.length;
-}
-
-/**
- * Strips HTML comments (`<!-- ... -->`), `<script>`, and `<style>` blocks in a
- * single linear pass so comments or embedded JSON/JS cannot spoof markup tags.
- */
-export function stripNonMarkupContent(html: string): string {
-  const chunks: string[] = [];
-  let lastKeep = 0;
-  let i = 0;
-
-  while (i < html.length) {
-    const lt = html.indexOf('<', i);
-    if (lt === -1) {
-      break;
-    }
-
-    if (html.startsWith('<!--', lt)) {
-      chunks.push(html.slice(lastKeep, lt));
-      const closeIdx = html.indexOf('-->', lt + 4);
-      i = closeIdx === -1 ? html.length : closeIdx + 3;
-      lastKeep = i;
-      continue;
-    }
-
-    const rawTag = matchRawTextTag(html, lt);
-    if (rawTag !== undefined) {
-      chunks.push(html.slice(lastKeep, lt));
-      const openEnd = findTagEnd(html, lt);
-      i = openEnd === -1 ? html.length : findRawTextCloseEnd(html, openEnd + 1, rawTag);
-      lastKeep = i;
-      continue;
-    }
-
-    i = lt + 1;
-  }
-
-  chunks.push(html.slice(lastKeep));
-  return chunks.join('');
-}
-
-function parseAttributeSlice(source: string): Map<string, string> {
-  const attrs = new Map<string, string>();
-  const len = source.length;
-  let i = 0;
-
-  while (i < len) {
-    while (i < len && (isAsciiWhitespace(source[i]!) || source[i] === '/')) {
-      i += 1;
-    }
-    if (i >= len) {
-      break;
-    }
-
-    if (!isAttrNameStart(source[i]!)) {
-      i += 1;
-      continue;
-    }
-
-    const nameStart = i;
-    i += 1;
-    while (i < len && isAttrNameChar(source[i]!)) {
-      i += 1;
-    }
-    const name = source.slice(nameStart, i).toLowerCase();
-
-    while (i < len && isAsciiWhitespace(source[i]!)) {
-      i += 1;
-    }
-
-    let rawValue = '';
-    if (i < len && source[i] === '=') {
-      i += 1;
-      while (i < len && isAsciiWhitespace(source[i]!)) {
-        i += 1;
-      }
-      if (i < len && (source[i] === '"' || source[i] === "'")) {
-        const quote = source[i]!;
-        i += 1;
-        const valStart = i;
-        while (i < len && source[i] !== quote) {
-          i += 1;
-        }
-        rawValue = source.slice(valStart, i);
-        if (i < len && source[i] === quote) {
-          i += 1;
-        }
-      } else {
-        const valStart = i;
-        while (i < len) {
-          const ch = source[i]!;
-          if (
-            isAsciiWhitespace(ch) ||
-            ch === '"' ||
-            ch === "'" ||
-            ch === '=' ||
-            ch === '<' ||
-            ch === '>' ||
-            ch === '`'
-          ) {
-            break;
-          }
-          i += 1;
-        }
-        rawValue = source.slice(valStart, i);
-      }
-    }
-
-    if (!attrs.has(name)) {
-      attrs.set(name, decodeBasicHtmlEntities(rawValue));
-    }
-  }
-
-  return attrs;
-}
-
-/**
- * Parses HTML attributes from a single opening tag (such as `<input ...>`)
- * regardless of attribute order or line breaks, decoding basic HTML entities.
- */
-export function parseOpeningTagAttributes(openTag: string): Map<string, string> {
-  const trimmed = openTag.trim();
-  if (!trimmed.startsWith('<') || trimmed.length < 3 || !isAsciiLetter(trimmed[1]!)) {
-    throw new Error('Expected a single HTML opening tag');
-  }
-
-  let nameEnd = 2;
-  while (nameEnd < trimmed.length && isTagNameChar(trimmed[nameEnd]!)) {
-    nameEnd += 1;
-  }
-  if (nameEnd >= trimmed.length) {
-    throw new Error('Expected a single HTML opening tag');
-  }
-
-  const boundary = trimmed[nameEnd]!;
-  if (!isAsciiWhitespace(boundary) && boundary !== '/' && boundary !== '>') {
-    throw new Error('Expected a single HTML opening tag');
-  }
-
-  const tagEnd = findTagEnd(trimmed, 0);
-  if (tagEnd !== trimmed.length - 1) {
-    throw new Error('Expected a single HTML opening tag');
-  }
-
-  let attrEnd = tagEnd;
-  if (attrEnd > nameEnd && trimmed[attrEnd - 1] === '/') {
-    attrEnd -= 1;
-  }
-
-  return parseAttributeSlice(trimmed.slice(nameEnd, attrEnd));
-}
-
-function findOpeningTags(
-  html: string,
-  targetTagName: string,
-): Array<{ attrs: Map<string, string>; contentStart: number }> {
-  const results: Array<{ attrs: Map<string, string>; contentStart: number }> = [];
-  const targetLower = targetTagName.toLowerCase();
-  let pos = 0;
-
-  while (pos < html.length) {
-    const lt = html.indexOf('<', pos);
-    if (lt === -1) {
-      break;
-    }
-
-    if (lt + 1 < html.length && isAsciiLetter(html[lt + 1]!)) {
-      let nameEnd = lt + 2;
-      while (nameEnd < html.length && isTagNameChar(html[nameEnd]!)) {
-        nameEnd += 1;
-      }
-      const boundary = nameEnd < html.length ? html[nameEnd]! : '';
-      if (isAsciiWhitespace(boundary) || boundary === '/' || boundary === '>') {
-        const tagEnd = findTagEnd(html, lt);
-        if (tagEnd === -1) {
-          break;
-        }
-        if (html.slice(lt + 1, nameEnd).toLowerCase() === targetLower) {
-          results.push({
-            attrs: parseAttributeSlice(html.slice(nameEnd, tagEnd)),
-            contentStart: tagEnd + 1,
-          });
-        }
-        pos = tagEnd + 1;
-        continue;
-      }
-    }
-
-    pos = lt + 1;
-  }
-
-  return results;
-}
-
-function hasClassToken(attrs: Map<string, string>, token: string): boolean {
-  const classAttr = attrs.get('class');
-  if (!classAttr) {
-    return false;
-  }
-  return classAttr.trim().split(/\s+/).includes(token);
-}
-
-function extractLabelsCount(cleanedHtml: string, source: string): number | undefined {
+function extractLabelsCount($: CheerioAPI, source: string): number | undefined {
   let foundCount: number | undefined;
 
-  for (const tag of findOpeningTags(cleanedHtml, 'span')) {
-    if (!hasClassToken(tag.attrs, 'js-labels-count')) {
-      continue;
-    }
-    const rest = cleanedHtml.slice(tag.contentStart);
-    const closeMatch = SPAN_CLOSE_PATTERN.exec(rest);
-    if (!closeMatch) {
-      throw new Error(`Unclosed <span class="js-labels-count"> in ${source}`);
-    }
-    const innerHtml = rest.slice(0, closeMatch.index);
-    const textContent = decodeBasicHtmlEntities(innerHtml).trim();
+  for (const el of $('.js-labels-count')) {
+    const textContent = $(el).text().trim();
     if (!/^\d+(?:,\d+)*$/.test(textContent)) {
       throw new Error(
         `Invalid .js-labels-count value ${quoteForLog(textContent)} in ${source}`,
@@ -384,41 +45,33 @@ function extractLabelsCount(cleanedHtml: string, source: string): number | undef
 }
 
 function parseLabelEditForm(
-  formAttrs: Map<string, string>,
-  formBody: string,
+  $: CheerioAPI,
+  formEl: Parameters<CheerioAPI>[0],
   source: string,
 ): LabelSpec {
-  const formId = formAttrs.get('id') ?? formAttrs.get('data-label-id') ?? '<unknown>';
-  const fieldValues = new Map<string, string>();
+  const $form = $(formEl);
+  const formId = $form.attr('id') ?? $form.attr('data-label-id') ?? '<unknown>';
 
-  for (const inputTag of findOpeningTags(formBody, 'input')) {
-    const inputName = inputTag.attrs.get('name');
-    if (
-      inputName === 'label[name]' ||
-      inputName === 'label[description]' ||
-      inputName === 'label[color]'
-    ) {
-      fieldValues.set(inputName, inputTag.attrs.get('value') ?? '');
-    }
-  }
-
-  const rawName = fieldValues.get('label[name]');
-  if (rawName === undefined) {
+  const $nameInput = $form.find('input[name="label[name]"]');
+  if ($nameInput.length === 0) {
     throw new Error(`Label form ${formId} in ${source} is missing input[name="label[name]"]`);
   }
+  const rawName = $nameInput.last().attr('value') ?? '';
 
-  const rawColor = fieldValues.get('label[color]');
-  if (rawColor === undefined) {
+  const $colorInput = $form.find('input[name="label[color]"]');
+  if ($colorInput.length === 0) {
     throw new Error(
       `Label form ${formId} (${quoteForLog(rawName)}) in ${source} is missing input[name="label[color]"]`,
     );
   }
+  const rawColor = $colorInput.last().attr('value') ?? '';
+  const rawDescription = $form.find('input[name="label[description]"]').last().attr('value') ?? '';
 
   return normalizeLabelSpec(
     {
       name: rawName,
       color: rawColor,
-      description: fieldValues.get('label[description]') ?? '',
+      description: rawDescription,
     },
     `label form ${formId} in ${source}`,
   );
@@ -436,10 +89,17 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
   const labelsByLowerName = new Map<string, LabelSpec>();
   let expectedCount: number | undefined;
   let expectedCountSource: string | undefined;
+  let looksLikeLogin = false;
 
   for (const page of pages) {
-    const cleanedHtml = stripNonMarkupContent(page.html);
-    const pageCount = extractLabelsCount(cleanedHtml, page.source);
+    const $ = load(page.html);
+    $('template').remove();
+
+    if ($('form[action="/session"]').length > 0 || /sign in to github/i.test($('title').text())) {
+      looksLikeLogin = true;
+    }
+
+    const pageCount = extractLabelsCount($, page.source);
     if (pageCount !== undefined) {
       if (expectedCount !== undefined && expectedCount !== pageCount) {
         throw new Error(
@@ -450,18 +110,8 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
       expectedCountSource = page.source;
     }
 
-    for (const formTag of findOpeningTags(cleanedHtml, 'form')) {
-      if (!hasClassToken(formTag.attrs, 'js-update-label')) {
-        continue;
-      }
-      const rest = cleanedHtml.slice(formTag.contentStart);
-      const closeMatch = FORM_CLOSE_PATTERN.exec(rest);
-      if (!closeMatch) {
-        const formId = formTag.attrs.get('id') ?? formTag.attrs.get('data-label-id') ?? '<unknown>';
-        throw new Error(`Unclosed .js-update-label form ${formId} in ${page.source}`);
-      }
-      const formBody = rest.slice(0, closeMatch.index);
-      const spec = parseLabelEditForm(formTag.attrs, formBody, page.source);
+    for (const formEl of $('form.js-update-label')) {
+      const spec = parseLabelEditForm($, formEl, page.source);
       addUniqueLabelSpec(labelsByLowerName, spec, page.source);
     }
   }
@@ -486,9 +136,6 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
         `Page header (.js-labels-count) reports 0 default labels (${expectedCountSource}); refusing to continue with an empty label set`,
       );
     }
-    const looksLikeLogin = pages.some(
-      (page) => /action=["']\/session["']|<title>\s*Sign in to GitHub/i.test(page.html),
-    );
     const hint = looksLikeLogin
       ? ' (the HTML looks like a GitHub sign-in page; save the settings page while logged in as an organization owner)'
       : '';

@@ -116,8 +116,19 @@ export interface SyncCliIO {
   createClient?: (token: string, apiUrl?: string) => Promise<GitHubLabelClient>;
 }
 
-const ORG_NAME_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,37}[a-zA-Z0-9])?$/;
-const REPO_NAME_PATTERN = /^(?!\.+$)[a-zA-Z0-9._-]{1,100}$/;
+// GitHub account and organization names are 1–39 ASCII alphanumeric characters
+// or single hyphens, and cannot begin or end with a hyphen (consecutive hyphens
+// are rejected in validateOrgName below):
+// https://docs.github.com/en/enterprise-cloud@latest/admin/managing-iam/iam-configuration-reference/username-considerations-for-external-authentication
+const ORG_NAME_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
+
+// GitHub repository names are 1–100 characters of ASCII letters, digits, `.`,
+// `-`, and `_`:
+// https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-new-repository
+// Reserved relative-path segments (`.` and `..`) and other dot-only names are
+// rejected separately via DOT_ONLY_PATTERN in validateRepoName.
+const REPO_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,100}$/;
+const DOT_ONLY_PATTERN = /^\.+$/;
 const TOKEN_DISALLOWED_CHARS = /[\s\u0000-\u001f\u007f-\u009f]/;
 
 /**
@@ -126,7 +137,7 @@ const TOKEN_DISALLOWED_CHARS = /[\s\u0000-\u001f\u007f-\u009f]/;
  */
 export function validateOrgName(rawOrg: string): string {
   const trimmed = rawOrg.trim();
-  if (!ORG_NAME_PATTERN.test(trimmed)) {
+  if (!ORG_NAME_PATTERN.test(trimmed) || trimmed.includes('--')) {
     throw new Error(`Invalid GitHub organization name: ${quoteForLog(rawOrg)}`);
   }
   return trimmed;
@@ -138,7 +149,7 @@ export function validateOrgName(rawOrg: string): string {
  */
 export function validateRepoName(rawRepo: string, context?: string): string {
   const trimmed = rawRepo.trim();
-  if (!REPO_NAME_PATTERN.test(trimmed)) {
+  if (!REPO_NAME_PATTERN.test(trimmed) || DOT_ONLY_PATTERN.test(trimmed)) {
     const suffix = context ? ` (${context})` : '';
     throw new Error(`Invalid GitHub repository name${suffix}: ${quoteForLog(rawRepo)}`);
   }
@@ -155,12 +166,9 @@ export function validateApiBaseUrl(rawUrl: string): string {
     throw new Error('API base URL must not be empty');
   }
 
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid API base URL ${quoteForLog(rawUrl)}: ${detail}`);
+  const parsed = URL.parse(trimmed);
+  if (!parsed) {
+    throw new Error(`Invalid API base URL: ${quoteForLog(rawUrl)}`);
   }
 
   if (parsed.protocol !== 'https:') {
@@ -169,9 +177,7 @@ export function validateApiBaseUrl(rawUrl: string): string {
     );
   }
   if (parsed.username || parsed.password) {
-    throw new Error(
-      `Invalid API base URL ${quoteForLog(rawUrl)}: embedded credentials are not allowed`,
-    );
+    throw new Error('Invalid API base URL: embedded credentials are not allowed');
   }
   if (parsed.search || parsed.hash) {
     throw new Error(

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { containsControlChars } from '../src/cli-utils.ts';
-import { normalizeHexColor, parseLabelSpecs } from '../src/label-types.ts';
+import { normalizeLabelSpec, parseLabelSpecs } from '../src/label-types.ts';
 import type { LabelSpec } from '../src/label-types.ts';
 import {
   planRepoLabelChanges,
@@ -59,12 +59,12 @@ class MockGitHubClient implements GitHubLabelClient {
   }
 }
 
-describe('normalizeHexColor & parseLabelSpecs', () => {
+describe('normalizeLabelSpec & parseLabelSpecs', () => {
   it('normalizes 3-digit and 6-digit hex colors and rejects invalid colors', () => {
-    assert.equal(normalizeHexColor('#ABC'), 'aabbcc');
-    assert.equal(normalizeHexColor('  FBA711 '), 'fba711');
-    assert.throws(() => normalizeHexColor('#12345'), /Invalid hex color/);
-    assert.throws(() => normalizeHexColor('zzzzzz'), /Invalid hex color/);
+    assert.equal(normalizeLabelSpec({ name: 'bug', color: '#ABC' }).color, 'aabbcc');
+    assert.equal(normalizeLabelSpec({ name: 'bug', color: '  FBA711 ' }).color, 'fba711');
+    assert.throws(() => normalizeLabelSpec({ name: 'bug', color: '#12345' }), /Invalid hex color/);
+    assert.throws(() => normalizeLabelSpec({ name: 'bug', color: 'zzzzzz' }), /Invalid hex color/);
   });
 
   it('parses label specs, normalizes null descriptions, deduplicates, and rejects conflicts and control chars', () => {
@@ -107,6 +107,8 @@ describe('input validators & readGitHubToken', () => {
     assert.throws(() => validateOrgName('.'), /Invalid GitHub organization name/);
     assert.throws(() => validateOrgName('foo/bar'), /Invalid GitHub organization name/);
     assert.throws(() => validateOrgName('-leading'), /Invalid GitHub organization name/);
+    assert.throws(() => validateOrgName('trailing-'), /Invalid GitHub organization name/);
+    assert.throws(() => validateOrgName('double--hyphen'), /Invalid GitHub organization name/);
   });
 
   it('validates repo names and rejects traversal or slash characters', () => {
@@ -122,6 +124,7 @@ describe('input validators & readGitHubToken', () => {
       validateApiBaseUrl('https://github.example.com/api/v3///'),
       'https://github.example.com/api/v3',
     );
+    assert.throws(() => validateApiBaseUrl('not-a-url'), /Invalid API base URL/);
     assert.throws(() => validateApiBaseUrl('http://github.example.com/api/v3'), /only https:\/\//);
     assert.throws(() => validateApiBaseUrl('file:///etc/passwd'), /only https:\/\//);
     assert.throws(() => validateApiBaseUrl('https://user:pass@github.example.com/api/v3'), /credentials/);

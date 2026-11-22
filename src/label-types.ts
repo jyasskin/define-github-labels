@@ -1,39 +1,48 @@
+import * as z from 'zod';
 import { containsControlChars, quoteForLog } from './cli-utils.ts';
+
+export const LabelSpecSchema = z.object({
+  name: z
+    .string()
+    .refine((val) => !containsControlChars(val), {
+      error: (iss) => `Label name ${quoteForLog(String(iss.input))} contains control characters`,
+    })
+    .trim()
+    .min(1, { error: 'Label name must not be empty' }),
+  color: z
+    .string()
+    .trim()
+    .regex(/^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, {
+      error: (iss) =>
+        `Invalid hex color ${quoteForLog(String(iss.input))}: expected 3 or 6 hex digits`,
+    })
+    .transform((val) => {
+      const hex = val.replace(/^#/, '').toLowerCase();
+      return hex.length === 3 ? [...hex].map((ch) => ch + ch).join('') : hex;
+    }),
+  description: z
+    .string()
+    .nullish()
+    .transform((val) => val ?? '')
+    .refine((val) => !containsControlChars(val), {
+      error: 'Label description contains control characters',
+    }),
+});
 
 /**
  * Canonical specification for a repository label parsed from GitHub settings
  * or provided as JSON input.
  */
-export interface LabelSpec {
-  name: string;
-  /** Six lowercase hex digits without a leading `#` (e.g. `"d73a4a"`). */
-  color: string;
-  description: string;
-}
+export type LabelSpec = z.output<typeof LabelSpecSchema>;
+export type RawLabelSpecInput = z.input<typeof LabelSpecSchema>;
 
-export interface RawLabelSpecInput {
-  name: string;
-  color: string;
-  description?: string | null;
-}
-
-/**
- * Normalizes a CSS/GitHub hex color string (`"#abc"`, `"#FBA711"`, `"008672"`)
- * to 6 lowercase hexadecimal characters without a leading `#`.
- */
-export function normalizeHexColor(rawColor: string, context?: string): string {
-  const trimmed = rawColor.trim().replace(/^#/, '').toLowerCase();
-  let normalized = trimmed;
-  if (/^[0-9a-f]{3}$/.test(trimmed)) {
-    normalized = [...trimmed].map((ch) => ch + ch).join('');
+function parseLabelObject(raw: unknown, context?: string): LabelSpec {
+  const parsed = LabelSpecSchema.safeParse(raw);
+  if (!parsed.success) {
+    const detail = z.prettifyError(parsed.error);
+    throw new Error(context ? `Invalid ${context}:\n${detail}` : detail);
   }
-  if (!/^[0-9a-f]{6}$/.test(normalized)) {
-    const suffix = context ? ` (${context})` : '';
-    throw new Error(
-      `Invalid hex color ${quoteForLog(rawColor)}${suffix}: expected 3 or 6 hex digits`,
-    );
-  }
-  return normalized;
+  return parsed.data;
 }
 
 /**
@@ -41,25 +50,7 @@ export function normalizeHexColor(rawColor: string, context?: string): string {
  * invalid hex colors, and control characters in names or descriptions.
  */
 export function normalizeLabelSpec(raw: RawLabelSpecInput, context?: string): LabelSpec {
-  const contextSuffix = context ? ` in ${context}` : '';
-  if (containsControlChars(raw.name)) {
-    throw new Error(
-      `Label name ${quoteForLog(raw.name)}${contextSuffix} contains control characters`,
-    );
-  }
-  const name = raw.name.trim();
-  if (name.length === 0) {
-    throw new Error(`Label name must not be empty${contextSuffix}`);
-  }
-
-  const labelContext = `label ${quoteForLog(name)}${contextSuffix}`;
-  const color = normalizeHexColor(raw.color, labelContext);
-  const description = raw.description ?? '';
-  if (containsControlChars(description)) {
-    throw new Error(`Description for ${labelContext} contains control characters`);
-  }
-
-  return { name, color, description };
+  return parseLabelObject(raw, context);
 }
 
 /**
@@ -106,41 +97,10 @@ export function parseLabelSpecs(data: unknown): LabelSpec[] {
   }
 
   const labelsByLowerName = new Map<string, LabelSpec>();
-
   for (const [index, entry] of data.entries()) {
-    const labelLocation = `label entry at index ${index}`;
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      throw new Error(`Invalid ${labelLocation}: expected an object`);
-    }
-
-    const record = entry as Record<string, unknown>;
-    if (typeof record.name !== 'string') {
-      throw new Error(`Invalid ${labelLocation}: "name" must be a string`);
-    }
-    if (typeof record.color !== 'string') {
-      throw new Error(
-        `Invalid ${labelLocation} (${quoteForLog(record.name)}): "color" must be a string`,
-      );
-    }
-    if (
-      record.description !== undefined &&
-      record.description !== null &&
-      typeof record.description !== 'string'
-    ) {
-      throw new Error(
-        `Invalid ${labelLocation} (${quoteForLog(record.name)}): "description" must be a string or null`,
-      );
-    }
-
-    const spec = normalizeLabelSpec(
-      {
-        name: record.name,
-        color: record.color,
-        description: record.description,
-      },
-      labelLocation,
-    );
-    addUniqueLabelSpec(labelsByLowerName, spec, labelLocation);
+    const location = `label entry at index ${index}`;
+    const spec = parseLabelObject(entry, location);
+    addUniqueLabelSpec(labelsByLowerName, spec, location);
   }
 
   return Array.from(labelsByLowerName.values());

@@ -2,12 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
-import {
-  decodeBasicHtmlEntities,
-  parseDefaultLabelsHtml,
-  parseOpeningTagAttributes,
-  runParseCli,
-} from '../src/parse-default-labels.ts';
+import { parseDefaultLabelsHtml, runParseCli } from '../src/parse-default-labels.ts';
 import { makeMemoryBuffer } from '../test-helpers/memory-stream.ts';
 
 function makeLabelFormHtml(opts: {
@@ -35,53 +30,44 @@ function makeLabelFormHtml(opts: {
   `;
 }
 
-describe('decodeBasicHtmlEntities', () => {
-  it('decodes valid named, decimal, and hex entities in a single pass', () => {
-    assert.equal(decodeBasicHtmlEntities('Something isn&#39;t working'), "Something isn't working");
-    assert.equal(
-      decodeBasicHtmlEntities('A &amp; B &lt; C &gt; D &quot;E&quot; &#x27;F&#x27;'),
-      'A & B < C > D "E" \'F\'',
-    );
-    assert.equal(decodeBasicHtmlEntities('&AMP; &QUOT; &LT; &GT;'), '& " < >');
-    assert.equal(decodeBasicHtmlEntities('&amp;#39;'), '&#39;');
-    assert.equal(decodeBasicHtmlEntities('Emoji &#x1F41B;'), 'Emoji 🐛');
-  });
-
-  it('leaves NUL, C0/C1 control codes, and invalid-case entities undecoded', () => {
-    assert.equal(decodeBasicHtmlEntities('&#0;'), '&#0;');
-    assert.equal(decodeBasicHtmlEntities('&#27;[31m'), '&#27;[31m');
-    assert.equal(decodeBasicHtmlEntities('&#x9b;31m'), '&#x9b;31m');
-    assert.equal(decodeBasicHtmlEntities('&Amp; &APOS;'), '&Amp; &APOS;');
-  });
-});
-
-describe('parseOpeningTagAttributes', () => {
-  it('handles whitespace-padded multiline tags, order-independent attributes, and > inside quotes', () => {
-    const attrs = parseOpeningTagAttributes(`
-      <input
-        required
-        aria-describedby="label-1-color"
-        value="a -> b &amp; c"
-        name='label[description]'
-        maxlength=100>
-    `);
-    assert.deepEqual(Object.fromEntries(attrs), {
-      required: '',
-      'aria-describedby': 'label-1-color',
-      value: 'a -> b & c',
-      name: 'label[description]',
-      maxlength: '100',
-    });
-  });
-
-  it('rejects non-tags and multi-tag strings', () => {
-    assert.throws(() => parseOpeningTagAttributes('not a tag'), /single HTML opening tag/);
-    assert.throws(() => parseOpeningTagAttributes('<div a="1"><span b="2">'), /single HTML opening tag/);
-    assert.throws(() => parseOpeningTagAttributes('<input name="unclosed"'), /single HTML opening tag/);
-  });
-});
-
 describe('parseDefaultLabelsHtml', () => {
+  it('decodes HTML5 character references and handles multiline reordered inputs containing > in quotes', () => {
+    const html = `
+      <span class="js-labels-count">2</span>
+      <form class="js-update-label" id="edit_user_label_1">
+        <input
+          value="#ABC"
+          name='label[color]'
+          type="text"
+          required>
+        <input
+          type="text"
+          name="label[description]"
+          value="A &amp; B &gt; C &quot;D&quot; &apos;E&apos; &AMP; &#39;F&#x1F41B;&#39; &amp;#39;">
+        <input
+          required
+          aria-describedby="a -> b"
+          type="text"
+          name="label[name]"
+          value="bug -> triage">
+      </form>
+      ${makeLabelFormHtml({ id: '2', name: 'nul-replacement', color: '#0075ca', description: 'keep &#0; safe' })}
+    `;
+    const labels = parseDefaultLabelsHtml([{ source: 'entities.html', html }]);
+    assert.deepEqual(labels, [
+      {
+        name: 'bug -> triage',
+        color: 'aabbcc',
+        description: `A & B > C "D" 'E' & 'F🐛' &#39;`,
+      },
+      {
+        name: 'nul-replacement',
+        color: '0075ca',
+        description: 'keep \ufffd safe',
+      },
+    ]);
+  });
+
   it('parses the sanitized single-page GitHub settings fixture', async () => {
     const fixtureUrl = new URL('./fixtures/repository-defaults-single-page.html', import.meta.url);
     const html = await readFile(fixtureUrl, 'utf8');
@@ -122,13 +108,17 @@ describe('parseDefaultLabelsHtml', () => {
     ]);
   });
 
-  it('ignores .js-update-label forms and .js-labels-count inside comments and <script> blocks', () => {
+  it('ignores .js-update-label forms and .js-labels-count inside comments, <script>, and <template> blocks', () => {
     const html = `
       <!-- <span class="js-labels-count">99</span> -->
       <!-- ${makeLabelFormHtml({ id: '99', name: 'spoofed-comment', color: '#000000', description: 'No' })} -->
       <script type="application/json">
         {"html":"<span class=\\"js-labels-count\\">50</span><form class=\\"js-update-label\\"><input name=\\"label[name]\\" value=\\"spoofed-script\\"><input name=\\"label[color]\\" value=\\"#ffffff\\"></form>"}
       </script>
+      <template>
+        <span class="js-labels-count">77</span>
+        ${makeLabelFormHtml({ id: '77', name: 'spoofed-template', color: '#000000', description: 'No' })}
+      </template>
       <span class="js-labels-count">1</span>
       ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Real label' })}
     `;
@@ -176,12 +166,21 @@ describe('parseDefaultLabelsHtml', () => {
     );
   });
 
-  it('rejects control characters in label names or descriptions', () => {
+  it('rejects control characters (including numeric references) in label names or descriptions', () => {
     const badName = `
       <span class="js-labels-count">1</span>
       ${makeLabelFormHtml({ id: '1', name: 'bug\x1b[31m', color: '#d73a4a', description: 'Broken' })}
     `;
     assert.throws(() => parseDefaultLabelsHtml([{ source: 'bad-name.html', html: badName }]), /control characters/);
+
+    const badEscName = `
+      <span class="js-labels-count">1</span>
+      ${makeLabelFormHtml({ id: '1', name: 'bug&#27;[31m', color: '#d73a4a', description: 'Broken' })}
+    `;
+    assert.throws(
+      () => parseDefaultLabelsHtml([{ source: 'bad-esc-name.html', html: badEscName }]),
+      /control characters/,
+    );
 
     const badDesc = `
       <span class="js-labels-count">1</span>
