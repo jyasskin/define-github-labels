@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
-import { normalizeHexColor, validateLabelSpecs } from '../src/label-types.ts';
+import { containsControlChars } from '../src/cli-utils.ts';
+import { normalizeHexColor, parseLabelSpecs } from '../src/label-types.ts';
 import type { LabelSpec } from '../src/label-types.ts';
 import {
-  filterOrgRepos,
   planRepoLabelChanges,
-  resolveGitHubToken,
+  readGitHubToken,
   runSyncCli,
+  selectTargetRepos,
   syncOrgLabels,
+  validateApiBaseUrl,
+  validateOrgName,
+  validateRepoName,
 } from '../src/sync-org-labels.ts';
 import type {
   CreateLabelParams,
@@ -17,21 +21,7 @@ import type {
   RepoSummary,
   UpdateLabelParams,
 } from '../src/sync-org-labels.ts';
-
-function makeMemoryBuffer(): { stream: { write(chunk: string): boolean }; text(): string } {
-  let content = '';
-  return {
-    stream: {
-      write(chunk: string) {
-        content += chunk;
-        return true;
-      },
-    },
-    text() {
-      return content;
-    },
-  };
-}
+import { makeMemoryBuffer } from '../test-helpers/memory-stream.ts';
 
 class MockGitHubClient implements GitHubLabelClient {
   repos: RepoSummary[];
@@ -69,7 +59,7 @@ class MockGitHubClient implements GitHubLabelClient {
   }
 }
 
-describe('normalizeHexColor & validateLabelSpecs', () => {
+describe('normalizeHexColor & parseLabelSpecs', () => {
   it('normalizes 3-digit and 6-digit hex colors and rejects invalid colors', () => {
     assert.equal(normalizeHexColor('#ABC'), 'aabbcc');
     assert.equal(normalizeHexColor('  FBA711 '), 'fba711');
@@ -77,18 +67,30 @@ describe('normalizeHexColor & validateLabelSpecs', () => {
     assert.throws(() => normalizeHexColor('zzzzzz'), /Invalid hex color/);
   });
 
-  it('validates label specs, normalizes null descriptions, deduplicates, and rejects conflicts', () => {
-    const validated = validateLabelSpecs([
+  it('parses label specs, normalizes null descriptions, deduplicates, and rejects conflicts and control chars', () => {
+    const parsed = parseLabelSpecs([
       { name: ' bug ', color: '#D73A4A', description: null },
       { name: 'bug', color: 'd73a4a', description: '' },
     ]);
-    assert.deepEqual(validated, [{ name: 'bug', color: 'd73a4a', description: '' }]);
+    assert.deepEqual(parsed, [{ name: 'bug', color: 'd73a4a', description: '' }]);
 
-    assert.throws(() => validateLabelSpecs([]), /empty/);
-    assert.throws(() => validateLabelSpecs({}), /array/);
+    assert.throws(() => parseLabelSpecs([]), /empty/);
+    assert.throws(() => parseLabelSpecs({}), /array/);
+    assert.throws(
+      () => parseLabelSpecs([{ name: 'bug\n', color: 'd73a4a', description: 'a' }]),
+      /empty|control/,
+    );
+    assert.throws(
+      () => parseLabelSpecs([{ name: 'bug\u009b', color: 'd73a4a', description: 'a' }]),
+      /control characters/,
+    );
+    assert.throws(
+      () => parseLabelSpecs([{ name: 'bug', color: 'd73a4a', description: 'bad\x1b[31m' }]),
+      /control characters/,
+    );
     assert.throws(
       () =>
-        validateLabelSpecs([
+        parseLabelSpecs([
           { name: 'bug', color: 'd73a4a', description: 'a' },
           { name: 'bug', color: '000000', description: 'a' },
         ]),
@@ -97,15 +99,56 @@ describe('normalizeHexColor & validateLabelSpecs', () => {
   });
 });
 
-describe('resolveGitHubToken', () => {
-  it('prefers GH_TOKEN over GITHUB_TOKEN and rejects missing tokens', () => {
-    assert.equal(resolveGitHubToken({ GH_TOKEN: 'gh-tok', GITHUB_TOKEN: 'github-tok' }), 'gh-tok');
-    assert.equal(resolveGitHubToken({ GITHUB_TOKEN: 'github-tok' }), 'github-tok');
-    assert.throws(() => resolveGitHubToken({}), /GH_TOKEN or GITHUB_TOKEN/);
+describe('input validators & readGitHubToken', () => {
+  it('validates org names and rejects traversal or slash characters', () => {
+    assert.equal(validateOrgName(' w3ctag '), 'w3ctag');
+    assert.equal(validateOrgName('a'), 'a');
+    assert.throws(() => validateOrgName('..'), /Invalid GitHub organization name/);
+    assert.throws(() => validateOrgName('.'), /Invalid GitHub organization name/);
+    assert.throws(() => validateOrgName('foo/bar'), /Invalid GitHub organization name/);
+    assert.throws(() => validateOrgName('-leading'), /Invalid GitHub organization name/);
+  });
+
+  it('validates repo names and rejects traversal or slash characters', () => {
+    assert.equal(validateRepoName(' .github '), '.github');
+    assert.throws(() => validateRepoName('.'), /Invalid GitHub repository name/);
+    assert.throws(() => validateRepoName('..'), /Invalid GitHub repository name/);
+    assert.throws(() => validateRepoName('...'), /Invalid GitHub repository name/);
+    assert.throws(() => validateRepoName('a/b'), /Invalid GitHub repository name/);
+  });
+
+  it('validates API base URLs, requiring https:// with no credentials, query, or hash, and strips trailing /', () => {
+    assert.equal(
+      validateApiBaseUrl('https://github.example.com/api/v3///'),
+      'https://github.example.com/api/v3',
+    );
+    assert.throws(() => validateApiBaseUrl('http://github.example.com/api/v3'), /only https:\/\//);
+    assert.throws(() => validateApiBaseUrl('file:///etc/passwd'), /only https:\/\//);
+    assert.throws(() => validateApiBaseUrl('https://user:pass@github.example.com/api/v3'), /credentials/);
+    assert.throws(() => validateApiBaseUrl('https://github.example.com/api/v3?x=1'), /query strings/);
+    assert.throws(() => validateApiBaseUrl('https://github.example.com/api/v3#frag'), /fragments/);
+  });
+
+  it('prefers GH_TOKEN over GITHUB_TOKEN and rejects missing or malformed tokens without leaking secrets', () => {
+    assert.equal(readGitHubToken({ GH_TOKEN: 'gh-tok', GITHUB_TOKEN: 'github-tok' }), 'gh-tok');
+    assert.equal(readGitHubToken({ GITHUB_TOKEN: 'github-tok' }), 'github-tok');
+    assert.throws(() => readGitHubToken({}), /GH_TOKEN or GITHUB_TOKEN/);
+    assert.throws(() => readGitHubToken({ GH_TOKEN: '   ' }), /GH_TOKEN or GITHUB_TOKEN/);
+
+    for (const badToken of ['secret-token\n', 'secret token', 'secret\x1b[31m']) {
+      assert.throws(
+        () => readGitHubToken({ GH_TOKEN: badToken }),
+        (err: Error) => {
+          assert.match(err.message, /must not contain whitespace or control characters/);
+          assert.equal(err.message.includes('secret'), false);
+          return true;
+        },
+      );
+    }
   });
 });
 
-describe('filterOrgRepos', () => {
+describe('selectTargetRepos', () => {
   const repoWithoutIssues = {
     name: 'repo-c-no-issues',
     archived: false,
@@ -123,7 +166,7 @@ describe('filterOrgRepos', () => {
   ];
 
   it('skips archived, disabled, and fork repos by default (keeping repos with Issues disabled) and sorts targets', () => {
-    const result = filterOrgRepos(sampleRepos, { org: 'w3ctag' });
+    const result = selectTargetRepos(sampleRepos, { org: 'w3ctag' });
     assert.deepEqual(
       result.targets.map((r) => r.name),
       ['repo-a', 'repo-b', 'repo-c-no-issues'],
@@ -135,9 +178,9 @@ describe('filterOrgRepos', () => {
     ]);
   });
 
-  it('includes forks with --include-forks and respects --repo / --exclude-repo', () => {
+  it('includes forks with includeForks and respects repos / excludeRepos filters', () => {
     const warnings: string[] = [];
-    const withForks = filterOrgRepos(sampleRepos, {
+    const withForks = selectTargetRepos(sampleRepos, {
       org: 'w3ctag',
       includeForks: true,
       repos: ['w3ctag/repo-fork', 'repo-a', 'repo-b'],
@@ -151,9 +194,9 @@ describe('filterOrgRepos', () => {
     assert.deepEqual(warnings, []);
   });
 
-  it('warns when an explicitly requested --repo is archived, disabled, or a skipped fork', () => {
+  it('warns when an explicitly requested repo is archived, disabled, or a skipped fork', () => {
     const warnings: string[] = [];
-    const result = filterOrgRepos(sampleRepos, {
+    const result = selectTargetRepos(sampleRepos, {
       org: 'w3ctag',
       repos: ['repo-archived', 'repo-fork'],
       warn: (msg) => warnings.push(msg),
@@ -164,14 +207,18 @@ describe('filterOrgRepos', () => {
     assert.match(warnings[1] ?? '', /fork/);
   });
 
-  it('fails fast when --repo names an unknown repository or different org', () => {
+  it('fails fast on unknown repos, different orgs, or unsafe repo names from API responses', () => {
     assert.throws(
-      () => filterOrgRepos(sampleRepos, { org: 'w3ctag', repos: ['nonexistent'] }),
+      () => selectTargetRepos(sampleRepos, { org: 'w3ctag', repos: ['nonexistent'] }),
       /not found in organization/,
     );
     assert.throws(
-      () => filterOrgRepos(sampleRepos, { org: 'w3ctag', repos: ['other-org/repo-a'] }),
-      /does not match --org/,
+      () => selectTargetRepos(sampleRepos, { org: 'w3ctag', repos: ['other-org/repo-a'] }),
+      /does not match organization/,
+    );
+    assert.throws(
+      () => selectTargetRepos([{ name: '../evil' }], { org: 'w3ctag' }),
+      /Invalid GitHub repository name/,
     );
   });
 });
@@ -240,7 +287,7 @@ describe('planRepoLabelChanges', () => {
   });
 });
 
-describe('syncOrgLabels', () => {
+describe('syncOrgLabels & terminal sanitization', () => {
   const desiredLabels: LabelSpec[] = [
     { name: 'bug', color: 'd73a4a', description: 'Broken' },
     { name: 'triage', color: '006b75', description: '' },
@@ -266,12 +313,12 @@ describe('syncOrgLabels', () => {
       log: (line) => logs.push(line),
     });
 
-    assert.equal(summary.apply, false);
+    assert.equal(summary.applied, false);
     assert.equal(summary.reposTargeted, 2);
-    assert.equal(summary.reposChanged, 1);
-    assert.equal(summary.reposUnchanged, 1);
-    assert.equal(summary.labelsCreated, 1);
-    assert.equal(summary.labelsUpdated, 1);
+    assert.equal(summary.reposWithChanges, 1);
+    assert.equal(summary.reposInSync, 1);
+    assert.equal(summary.labelCreates, 1);
+    assert.equal(summary.labelUpdates, 1);
     assert.equal(client.created.length, 0);
     assert.equal(client.updated.length, 0);
     assert.match(logs.join('\n'), /\[DRY RUN\]/);
@@ -293,7 +340,7 @@ describe('syncOrgLabels', () => {
       apply: true,
     });
 
-    assert.equal(summary.apply, true);
+    assert.equal(summary.applied, true);
     assert.deepEqual(client.updated, [
       {
         owner: 'w3ctag',
@@ -315,7 +362,35 @@ describe('syncOrgLabels', () => {
     ]);
   });
 
-  it('fails fast on the first repository API error without continuing to subsequent repos', async () => {
+  it('escapes ANSI/C1 control characters from remote repo labels in logs', async () => {
+    const client = new MockGitHubClient(
+      [{ name: 'beta', archived: false, disabled: false, fork: false }],
+      {
+        beta: [
+          {
+            name: 'bug',
+            color: '111111\x1b[31m',
+            description: 'Evil\u009b2Jdesc',
+          },
+        ],
+      },
+    );
+
+    const logs: string[] = [];
+    await syncOrgLabels({
+      org: 'w3ctag',
+      labels: [{ name: 'bug', color: 'd73a4a', description: 'Broken' }],
+      client,
+      log: (line) => logs.push(line),
+    });
+
+    const output = logs.join('\n');
+    assert.equal(containsControlChars(output.replaceAll('\n', '')), false);
+    assert.match(output, /\\x1b\[31m/);
+    assert.match(output, /\\x9b2Jdesc/);
+  });
+
+  it('fails fast on the first repository API error with repo context', async () => {
     const client = new MockGitHubClient(
       [
         { name: 'alpha', archived: false, disabled: false, fork: false },
@@ -340,7 +415,7 @@ describe('syncOrgLabels', () => {
           client,
           apply: true,
         }),
-      /403 Resource not accessible/,
+      /Failed on w3ctag\/alpha: 403 Resource not accessible/,
     );
     assert.deepEqual(client.listedRepos, ['alpha']);
   });
@@ -384,7 +459,7 @@ describe('runSyncCli', () => {
     ]);
   });
 
-  it('reads labels JSON from --labels <file> and passes --api-url', async () => {
+  it('reads labels JSON from --labels <file> and passes validated --api-url', async () => {
     const labelsJson = JSON.stringify([
       { name: 'docs', color: '0075ca', description: null },
     ]);
@@ -396,26 +471,70 @@ describe('runSyncCli', () => {
     );
     let receivedApiUrl: string | undefined;
 
-    const code = await runSyncCli(['--org', 'w3ctag', '--labels', 'labels.json', '--api-url', 'https://github.example.com/api/v3'], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
-      stdout: stdout.stream,
-      stderr: stderr.stream,
-      env: { GITHUB_TOKEN: 'ghs-token' },
-      readFile: async (path) => {
-        assert.equal(path, 'labels.json');
-        return labelsJson;
+    const code = await runSyncCli(
+      ['--org', 'w3ctag', '--labels', 'labels.json', '--api-url', 'https://github.example.com/api/v3/'],
+      {
+        stdin: Object.assign(Readable.from([]), { isTTY: true }),
+        stdout: stdout.stream,
+        stderr: stderr.stream,
+        env: { GITHUB_TOKEN: 'ghs-token' },
+        readFile: async (path) => {
+          assert.equal(path, 'labels.json');
+          return labelsJson;
+        },
+        createClient: async (_token, apiUrl) => {
+          receivedApiUrl = apiUrl;
+          return mockClient;
+        },
       },
-      createClient: async (_token, apiUrl) => {
-        receivedApiUrl = apiUrl;
-        return mockClient;
-      },
-    });
+    );
 
     assert.equal(code, 0);
     assert.equal(stderr.text(), '');
     assert.equal(receivedApiUrl, 'https://github.example.com/api/v3');
     assert.equal(mockClient.created.length, 0);
     assert.match(stdout.text(), /\+ create "docs"/);
+  });
+
+  it('rejects insecure --api-url, invalid --org, and escapes control chars in CLI errors', async () => {
+    const stdout = makeMemoryBuffer();
+    const stderrHttp = makeMemoryBuffer();
+    const codeHttp = await runSyncCli(['--org', 'w3ctag', '--api-url', 'http://insecure.example.com'], {
+      stdin: Object.assign(Readable.from([]), { isTTY: true }),
+      stdout: stdout.stream,
+      stderr: stderrHttp.stream,
+      env: { GH_TOKEN: 'secret-token' },
+    });
+    assert.equal(codeHttp, 1);
+    assert.match(stderrHttp.text(), /only https:\/\//);
+
+    const stderrOrg = makeMemoryBuffer();
+    const codeOrg = await runSyncCli(['--org', '../evil'], {
+      stdin: Object.assign(Readable.from([]), { isTTY: true }),
+      stdout: stdout.stream,
+      stderr: stderrOrg.stream,
+      env: { GH_TOKEN: 'secret-token' },
+    });
+    assert.equal(codeOrg, 1);
+    assert.match(stderrOrg.text(), /Invalid GitHub organization name/);
+
+    const stderrEscaped = makeMemoryBuffer();
+    const mockClient = new MockGitHubClient([], {});
+    mockClient.listOrgRepos = async () => {
+      throw new Error('bad\x1b[31m\u009berror');
+    };
+    const codeErr = await runSyncCli(['--org', 'w3ctag'], {
+      stdin: Object.assign(Readable.from([JSON.stringify([{ name: 'bug', color: 'd73a4a' }])]), {
+        isTTY: false,
+      }),
+      stdout: stdout.stream,
+      stderr: stderrEscaped.stream,
+      env: { GH_TOKEN: 'secret-token' },
+      createClient: async () => mockClient,
+    });
+    assert.equal(codeErr, 1);
+    assert.equal(containsControlChars(stderrEscaped.text().replaceAll('\n', '')), false);
+    assert.match(stderrEscaped.text(), /\\x1b\[31m\\x9berror/);
   });
 
   it('returns exit code 1 when both --apply and --dry-run are passed', async () => {

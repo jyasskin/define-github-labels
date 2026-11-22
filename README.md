@@ -59,7 +59,7 @@ node src/sync-org-labels.ts --org <org> --labels labels.json --apply
   - `--include-forks`: Also sync forked repositories.
   - `--repo <name>`: Limit to specific repository (`<name>` or `<org>/<name>`, repeatable).
   - `--exclude-repo <name>`: Exclude specific repository (`<name>` or `<org>/<name>`, repeatable).
-  - `--api-url <url>`: Override the GitHub REST API base URL (for GitHub Enterprise Server).
+  - `--api-url <url>`: Override the GitHub REST API base URL (for GitHub Enterprise Server; requires `https://`).
 - **Label matching & updates**:
   - Matches existing repository labels **case-insensitively**.
   - Creates missing labels, and updates name casing (`new_name`), `color`, and `description` when they differ.

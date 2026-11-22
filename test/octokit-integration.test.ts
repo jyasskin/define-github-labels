@@ -10,7 +10,7 @@ interface RecordedRequest {
 }
 
 describe('Octokit integration', () => {
-  it('paginates org repos and percent-encodes special label names on updateLabel', async () => {
+  it('paginates org repos, creates labels, and percent-encodes special label names on updateLabel', async () => {
     const requests: RecordedRequest[] = [];
 
     const mockFetch: typeof fetch = async (input, init) => {
@@ -42,6 +42,13 @@ describe('Octokit integration', () => {
         );
       }
 
+      if (method === 'POST' && url === 'https://api.github.com/repos/w3ctag/repo-one/labels') {
+        return new Response(JSON.stringify(rawBody), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
       if (method === 'PATCH') {
         return new Response(JSON.stringify({ name: rawBody?.new_name ?? 'updated' }), {
           status: 200,
@@ -63,6 +70,14 @@ describe('Octokit integration', () => {
       { name: 'repo-one', archived: false, disabled: false, fork: false },
       { name: 'repo-two', archived: true, disabled: false, fork: false },
     ]);
+
+    await client.createLabel({
+      owner: 'w3ctag',
+      repo: 'repo-one',
+      name: 'triage',
+      color: '006b75',
+      description: 'Needs triage',
+    });
 
     await client.updateLabel({
       owner: 'w3ctag',
@@ -86,6 +101,19 @@ describe('Octokit integration', () => {
       color: '1d76db',
       description: 'Frontend work',
     });
+
+    const postRequests = requests.filter((r) => r.method === 'POST');
+    assert.deepEqual(postRequests, [
+      {
+        method: 'POST',
+        url: 'https://api.github.com/repos/w3ctag/repo-one/labels',
+        body: {
+          name: 'triage',
+          color: '006b75',
+          description: 'Needs triage',
+        },
+      },
+    ]);
 
     const patchUrls = requests.filter((r) => r.method === 'PATCH').map((r) => r.url);
     assert.deepEqual(patchUrls, [
