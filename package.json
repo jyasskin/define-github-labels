@@ -1,0 +1,27 @@
+{
+  "name": "sync-github-org-labels",
+  "version": "0.1.0",
+  "description": "Parse a GitHub organization's default repository labels HTML settings page and synchronize those labels across the organization's repositories.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "bin": {
+    "parse-default-labels": "./src/parse-default-labels.ts",
+    "sync-org-labels": "./src/sync-org-labels.ts"
+  },
+  "scripts": {
+    "parse-default-labels": "node src/parse-default-labels.ts",
+    "sync-org-labels": "node src/sync-org-labels.ts",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "octokit": "^5.0.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}
