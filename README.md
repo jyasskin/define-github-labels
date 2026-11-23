@@ -37,7 +37,7 @@ node src/parse-default-labels.ts repository-defaults.html \
   | node src/sync-org-labels.ts --org <org>
 ```
 
-Or save and inspect/edit the intermediate JSON first:
+Or save and inspect/edit the intermediate JSON first (or pass any compatible JSON array of `{ name, color, description? }` objects — unknown properties are ignored, and GitHub's 50-character label name limit and [100-character description API limit](https://docs.github.com/en/rest/issues/labels#create-a-label) are validated upfront):
 
 ```bash
 node src/parse-default-labels.ts page1.html page2.html -o labels.json

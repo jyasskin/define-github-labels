@@ -1,6 +1,8 @@
 import * as z from 'zod';
 import { containsControlChars } from './cli-utils.ts';
 
+// Unknown properties from external label JSON files are intentionally stripped
+// by z.object().
 export const LabelSpecSchema = z.object({
   name: z
     .string()
@@ -9,7 +11,14 @@ export const LabelSpecSchema = z.object({
       abort: true,
     })
     .trim()
-    .min(1, { error: 'Label name must not be empty' }),
+    .min(1, { error: 'Label name must not be empty' })
+    // GitHub's REST API reference does not document a maximum label name length,
+    // but GitHub's label form HTML sets `data-maxlength="50"` on
+    // `input[name="label[name]"]` and the API rejects longer names with 422.
+    .max(50, {
+      error: (iss) =>
+        `Label name exceeds GitHub's 50-character limit (${String(iss.input).length} characters)`,
+    }),
   color: z
     .string()
     .refine((val) => !containsControlChars(val), {
@@ -27,11 +36,18 @@ export const LabelSpecSchema = z.object({
     }),
   description: z
     .string()
-    .nullish()
-    .transform((val) => val ?? '')
     .refine((val) => !containsControlChars(val), {
       error: 'Label description contains control characters',
-    }),
+      abort: true,
+    })
+    // GitHub's REST API caps label descriptions at 100 characters:
+    // https://docs.github.com/en/rest/issues/labels#create-a-label
+    .max(100, {
+      error: (iss) =>
+        `Label description exceeds GitHub's 100-character limit (${String(iss.input).length} characters)`,
+    })
+    .nullish()
+    .transform((val) => val ?? ''),
 });
 
 /**

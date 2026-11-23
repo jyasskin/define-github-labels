@@ -97,6 +97,94 @@ describe('normalizeLabelSpec & parseLabelSpecs', () => {
       /Conflicting definitions/,
     );
   });
+
+  it('strips extra metadata properties and defaults omitted descriptions to empty string', () => {
+    const parsed = parseLabelSpecs([
+      {
+        name: 'i18n-tracker',
+        groupname: 'Internationalization',
+        longdesc: 'The Internationalization (i18n) Group may add this label...',
+        description:
+          'Group bringing to attention of Internationalization, or tracked by i18n but not needing response.',
+        color: 'F9C9FF',
+        symbol: '🌐',
+        repo: 'w3c/i18n-activity',
+        'repo-request': 'w3c/i18n-request',
+        group: 'wg/i18n-core',
+        excludeGroups: [32113, 72665],
+      },
+      {
+        name: 'tag-tracker',
+        groupname: 'TAG',
+        longdesc: 'The Technical Architecture Group (TAG) may add this label...',
+        description:
+          'Group bringing to attention of the TAG, or tracked by the TAG but not needing response.',
+        color: '7fff00',
+        symbol: '🗼',
+        repo: 'w3ctag/tracking-issues',
+        'repo-request': 'w3ctag/design-reviews',
+        group: 'other/tag',
+        excludeGroups: [34270],
+      },
+      {
+        name: 'editorial',
+        longdesc:
+          'The reported issue can be addressed with an editorial change. This tag could be combined with others (except <code>substantive</code>).',
+        color: 'f4f995',
+      },
+      {
+        name: 'Closed Rejected as Invalid',
+        oldnames: ['invalid'],
+        description: 'This issue or pull request was declared out of scope.',
+        color: 'f9d0c4',
+      },
+    ]);
+
+    assert.deepEqual(parsed, [
+      {
+        name: 'i18n-tracker',
+        color: 'f9c9ff',
+        description:
+          'Group bringing to attention of Internationalization, or tracked by i18n but not needing response.',
+      },
+      {
+        name: 'tag-tracker',
+        color: '7fff00',
+        description:
+          'Group bringing to attention of the TAG, or tracked by the TAG but not needing response.',
+      },
+      {
+        name: 'editorial',
+        color: 'f4f995',
+        description: '',
+      },
+      {
+        name: 'Closed Rejected as Invalid',
+        color: 'f9d0c4',
+        description: 'This issue or pull request was declared out of scope.',
+      },
+    ]);
+  });
+
+  it("rejects label names over 50 chars and descriptions over GitHub's 100-char limit", () => {
+    assert.throws(
+      () =>
+        parseLabelSpecs([
+          {
+            name: 'Closed Rejected as Wontfix',
+            oldnames: ['wontfix'],
+            description:
+              "This issue won't get addressed. Best is to combine this one with others, such as <code>invalid</code>.",
+            color: 'f9d0c4',
+          },
+        ]),
+      /100-character limit/,
+    );
+    assert.throws(
+      () => parseLabelSpecs([{ name: 'a'.repeat(51), color: 'f9d0c4', description: '' }]),
+      /50-character limit/,
+    );
+  });
 });
 
 describe('input validators & readGitHubToken', () => {
