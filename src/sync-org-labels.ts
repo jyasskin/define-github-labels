@@ -3,9 +3,8 @@
 import { parseArgs } from 'node:util';
 import type { Octokit } from 'octokit';
 import {
-  escapeControlChars,
-  quoteForLog,
   readStdinOrFile,
+  rejectControlChars,
   writeCliError,
 } from './cli-utils.ts';
 import type { CliReadableStream, WritableTextStream } from './cli-utils.ts';
@@ -136,9 +135,10 @@ const TOKEN_DISALLOWED_CHARS = /[\s\u0000-\u001f\u007f-\u009f]/;
  * path traversal segments, slashes, or control characters.
  */
 export function validateOrgName(rawOrg: string): string {
+  rejectControlChars(rawOrg, 'Invalid GitHub organization name');
   const trimmed = rawOrg.trim();
   if (!ORG_NAME_PATTERN.test(trimmed) || trimmed.includes('--')) {
-    throw new Error(`Invalid GitHub organization name: ${quoteForLog(rawOrg)}`);
+    throw new Error(`Invalid GitHub organization name: ${JSON.stringify(rawOrg)}`);
   }
   return trimmed;
 }
@@ -148,10 +148,11 @@ export function validateOrgName(rawOrg: string): string {
  * traversal segments, slashes, or control characters.
  */
 export function validateRepoName(rawRepo: string, context?: string): string {
+  const suffix = context ? ` (${context})` : '';
+  rejectControlChars(rawRepo, `Invalid GitHub repository name${suffix}`);
   const trimmed = rawRepo.trim();
   if (!REPO_NAME_PATTERN.test(trimmed) || DOT_ONLY_PATTERN.test(trimmed)) {
-    const suffix = context ? ` (${context})` : '';
-    throw new Error(`Invalid GitHub repository name${suffix}: ${quoteForLog(rawRepo)}`);
+    throw new Error(`Invalid GitHub repository name${suffix}: ${JSON.stringify(rawRepo)}`);
   }
   return trimmed;
 }
@@ -161,6 +162,7 @@ export function validateRepoName(rawRepo: string, context?: string): string {
  * embedded credentials, query string, or hash fragment, and strips trailing `/`.
  */
 export function validateApiBaseUrl(rawUrl: string): string {
+  rejectControlChars(rawUrl, 'Invalid API base URL');
   const trimmed = rawUrl.trim();
   if (!trimmed) {
     throw new Error('API base URL must not be empty');
@@ -168,12 +170,12 @@ export function validateApiBaseUrl(rawUrl: string): string {
 
   const parsed = URL.parse(trimmed);
   if (!parsed) {
-    throw new Error(`Invalid API base URL: ${quoteForLog(rawUrl)}`);
+    throw new Error(`Invalid API base URL: ${JSON.stringify(rawUrl)}`);
   }
 
   if (parsed.protocol !== 'https:') {
     throw new Error(
-      `Invalid API base URL ${quoteForLog(rawUrl)}: only https:// URLs are allowed`,
+      `Invalid API base URL ${JSON.stringify(rawUrl)}: only https:// URLs are allowed`,
     );
   }
   if (parsed.username || parsed.password) {
@@ -181,7 +183,7 @@ export function validateApiBaseUrl(rawUrl: string): string {
   }
   if (parsed.search || parsed.hash) {
     throw new Error(
-      `Invalid API base URL ${quoteForLog(rawUrl)}: query strings and fragments are not allowed`,
+      `Invalid API base URL ${JSON.stringify(rawUrl)}: query strings and fragments are not allowed`,
     );
   }
 
@@ -267,6 +269,7 @@ async function createDefaultOctokitClient(
 }
 
 function parseOrgRepoSelector(rawValue: string, org: string, selectorLabel: string): string {
+  rejectControlChars(rawValue, selectorLabel);
   const trimmed = rawValue.trim();
   if (!trimmed) {
     throw new Error(`${selectorLabel} value must not be empty`);
@@ -277,7 +280,7 @@ function parseOrgRepoSelector(rawValue: string, org: string, selectorLabel: stri
     const repoPart = trimmed.slice(slashIndex + 1);
     if (owner.toLowerCase() !== org.toLowerCase()) {
       throw new Error(
-        `Repository selector ${quoteForLog(rawValue)} in ${selectorLabel} does not match organization ${quoteForLog(org)}`,
+        `Repository selector ${JSON.stringify(rawValue)} in ${selectorLabel} does not match organization ${JSON.stringify(org)}`,
       );
     }
     return validateRepoName(repoPart, selectorLabel);
@@ -317,7 +320,7 @@ export function selectTargetRepos(
   for (const requested of requestedList) {
     if (!availableLowerNames.has(requested.toLowerCase())) {
       throw new Error(
-        `Repository ${quoteForLog(`${org}/${requested}`)} was not found in organization ${quoteForLog(org)}`,
+        `Repository ${JSON.stringify(`${org}/${requested}`)} was not found in organization ${JSON.stringify(org)}`,
       );
     }
   }
@@ -343,11 +346,7 @@ export function selectTargetRepos(
 
     if (repo.archived) {
       if (explicitlyRequested) {
-        warn(
-          escapeControlChars(
-            `Warning: Skipping ${org}/${repo.name} because it is archived (read-only).`,
-          ),
-        );
+        warn(`Warning: Skipping ${org}/${repo.name} because it is archived (read-only).`);
       }
       skipped.push({ name: repo.name, reason: 'archived' });
       continue;
@@ -355,11 +354,7 @@ export function selectTargetRepos(
 
     if (repo.disabled) {
       if (explicitlyRequested) {
-        warn(
-          escapeControlChars(
-            `Warning: Skipping ${org}/${repo.name} because it is disabled (read-only).`,
-          ),
-        );
+        warn(`Warning: Skipping ${org}/${repo.name} because it is disabled (read-only).`);
       }
       skipped.push({ name: repo.name, reason: 'disabled' });
       continue;
@@ -368,9 +363,7 @@ export function selectTargetRepos(
     if (repo.fork && !includeForks) {
       if (explicitlyRequested) {
         warn(
-          escapeControlChars(
-            `Warning: Skipping ${org}/${repo.name} because it is a fork (pass includeForks / --include-forks to target forks).`,
-          ),
+          `Warning: Skipping ${org}/${repo.name} because it is a fork (pass includeForks / --include-forks to target forks).`,
         );
       }
       skipped.push({ name: repo.name, reason: 'fork' });
@@ -393,8 +386,17 @@ export function planRepoLabelChanges(
   desiredLabels: readonly LabelSpec[],
   existingLabels: readonly RepoLabel[],
 ): PlannedLabelChange[] {
+  for (const desired of desiredLabels) {
+    rejectControlChars(desired.name, 'Desired label name');
+    rejectControlChars(desired.color, 'Desired label color');
+    rejectControlChars(desired.description, 'Desired label description');
+  }
+
   const existingByLowerName = new Map<string, RepoLabel>();
   for (const existing of existingLabels) {
+    rejectControlChars(existing.name, 'Existing repository label name');
+    rejectControlChars(existing.color, 'Existing repository label color');
+    rejectControlChars(existing.description ?? '', 'Existing repository label description');
     existingByLowerName.set(existing.name.toLowerCase(), existing);
   }
 
@@ -438,27 +440,25 @@ export function planRepoLabelChanges(
 function formatLabelChange(change: PlannedLabelChange): string {
   if (change.action === 'create') {
     return (
-      `  + create ${quoteForLog(change.name)} ` +
-      `(color: #${escapeControlChars(change.color)}, description: ${quoteForLog(change.description)})`
+      `  + create ${JSON.stringify(change.name)} ` +
+      `(color: #${change.color}, description: ${JSON.stringify(change.description)})`
     );
   }
 
   const parts: string[] = [];
   if (change.newName !== undefined) {
-    parts.push(`name: ${quoteForLog(change.currentName)} -> ${quoteForLog(change.newName)}`);
+    parts.push(`name: ${JSON.stringify(change.currentName)} -> ${JSON.stringify(change.newName)}`);
   }
   if (change.existingColor !== change.color) {
-    parts.push(
-      `color: #${escapeControlChars(change.existingColor)} -> #${escapeControlChars(change.color)}`,
-    );
+    parts.push(`color: #${change.existingColor} -> #${change.color}`);
   }
   if (change.existingDescription !== change.description) {
     parts.push(
-      `description: ${quoteForLog(change.existingDescription)} -> ${quoteForLog(change.description)}`,
+      `description: ${JSON.stringify(change.existingDescription)} -> ${JSON.stringify(change.description)}`,
     );
   }
 
-  return `  ~ update ${quoteForLog(change.currentName)} (${parts.join(', ')})`;
+  return `  ~ update ${JSON.stringify(change.currentName)} (${parts.join(', ')})`;
 }
 
 /**
@@ -589,6 +589,10 @@ export async function runSyncCli(
   },
 ): Promise<number> {
   try {
+    for (const arg of argv) {
+      rejectControlChars(arg, 'CLI argument');
+    }
+
     const { values, positionals } = parseArgs({
       args: argv,
       allowPositionals: true,

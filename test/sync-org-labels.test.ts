@@ -365,32 +365,27 @@ describe('syncOrgLabels & terminal sanitization', () => {
     ]);
   });
 
-  it('escapes ANSI/C1 control characters from remote repo labels in logs', async () => {
-    const client = new MockGitHubClient(
-      [{ name: 'beta', archived: false, disabled: false, fork: false }],
-      {
-        beta: [
-          {
-            name: 'bug',
-            color: '111111\x1b[31m',
-            description: 'Evil\u009b2Jdesc',
-          },
-        ],
-      },
-    );
+  it('rejects control characters in remote repo labels eagerly', async () => {
+    for (const badLabel of [
+      { name: 'bug\x1b[31m', color: '111111', description: 'Old' },
+      { name: 'bug', color: '111111\x1b[31m', description: 'Old' },
+      { name: 'bug', color: '111111', description: 'Evil\u009b2Jdesc' },
+    ]) {
+      const client = new MockGitHubClient(
+        [{ name: 'beta', archived: false, disabled: false, fork: false }],
+        { beta: [badLabel] },
+      );
 
-    const logs: string[] = [];
-    await syncOrgLabels({
-      org: 'w3ctag',
-      labels: [{ name: 'bug', color: 'd73a4a', description: 'Broken' }],
-      client,
-      log: (line) => logs.push(line),
-    });
-
-    const output = logs.join('\n');
-    assert.equal(containsControlChars(output.replaceAll('\n', '')), false);
-    assert.match(output, /\\x1b\[31m/);
-    assert.match(output, /\\x9b2Jdesc/);
+      await assert.rejects(
+        () =>
+          syncOrgLabels({
+            org: 'w3ctag',
+            labels: [{ name: 'bug', color: 'd73a4a', description: 'Broken' }],
+            client,
+          }),
+        /control characters/,
+      );
+    }
   });
 
   it('fails fast on the first repository API error with repo context', async () => {
@@ -499,7 +494,7 @@ describe('runSyncCli', () => {
     assert.match(stdout.text(), /\+ create "docs"/);
   });
 
-  it('rejects insecure --api-url, invalid --org, and escapes control chars in CLI errors', async () => {
+  it('rejects insecure --api-url, invalid --org, and control characters in CLI inputs', async () => {
     const stdout = makeMemoryBuffer();
     const stderrHttp = makeMemoryBuffer();
     const codeHttp = await runSyncCli(['--org', 'w3ctag', '--api-url', 'http://insecure.example.com'], {
@@ -521,23 +516,29 @@ describe('runSyncCli', () => {
     assert.equal(codeOrg, 1);
     assert.match(stderrOrg.text(), /Invalid GitHub organization name/);
 
-    const stderrEscaped = makeMemoryBuffer();
-    const mockClient = new MockGitHubClient([], {});
-    mockClient.listOrgRepos = async () => {
-      throw new Error('bad\x1b[31m\u009berror');
-    };
-    const codeErr = await runSyncCli(['--org', 'w3ctag'], {
-      stdin: Object.assign(Readable.from([JSON.stringify([{ name: 'bug', color: 'd73a4a' }])]), {
+    const stderrArgCtrl = makeMemoryBuffer();
+    const codeArgCtrl = await runSyncCli(['--org', 'w3ctag\x1b[31m'], {
+      stdin: Object.assign(Readable.from([]), { isTTY: true }),
+      stdout: stdout.stream,
+      stderr: stderrArgCtrl.stream,
+      env: { GH_TOKEN: 'secret-token' },
+    });
+    assert.equal(codeArgCtrl, 1);
+    assert.equal(containsControlChars(stderrArgCtrl.text().replaceAll('\n', '')), false);
+    assert.match(stderrArgCtrl.text(), /control characters/);
+
+    const stderrStdinCtrl = makeMemoryBuffer();
+    const codeStdinCtrl = await runSyncCli(['--org', 'w3ctag'], {
+      stdin: Object.assign(Readable.from(['[{"name":"bug","color":"d73a4a"}]\u009b']), {
         isTTY: false,
       }),
       stdout: stdout.stream,
-      stderr: stderrEscaped.stream,
+      stderr: stderrStdinCtrl.stream,
       env: { GH_TOKEN: 'secret-token' },
-      createClient: async () => mockClient,
     });
-    assert.equal(codeErr, 1);
-    assert.equal(containsControlChars(stderrEscaped.text().replaceAll('\n', '')), false);
-    assert.match(stderrEscaped.text(), /\\x1b\[31m\\x9berror/);
+    assert.equal(codeStdinCtrl, 1);
+    assert.equal(containsControlChars(stderrStdinCtrl.text().replaceAll('\n', '')), false);
+    assert.match(stderrStdinCtrl.text(), /control characters/);
   });
 
   it('returns exit code 1 when both --apply and --dry-run are passed', async () => {

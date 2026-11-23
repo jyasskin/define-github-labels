@@ -4,7 +4,12 @@ import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { load } from 'cheerio';
 import type { CheerioAPI } from 'cheerio';
-import { quoteForLog, readStdinOrFile, writeCliError } from './cli-utils.ts';
+import {
+  readStdinOrFile,
+  rejectControlChars,
+  rejectTextControlChars,
+  writeCliError,
+} from './cli-utils.ts';
 import type { CliReadableStream, WritableTextStream } from './cli-utils.ts';
 import { addUniqueLabelSpec, normalizeLabelSpec } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
@@ -27,9 +32,10 @@ function extractLabelsCount($: CheerioAPI, source: string): number | undefined {
 
   for (const el of $('.js-labels-count')) {
     const textContent = $(el).text().trim();
+    rejectControlChars(textContent, `.js-labels-count in ${source}`);
     if (!/^\d+(?:,\d+)*$/.test(textContent)) {
       throw new Error(
-        `Invalid .js-labels-count value ${quoteForLog(textContent)} in ${source}`,
+        `Invalid .js-labels-count value ${JSON.stringify(textContent)} in ${source}`,
       );
     }
     const parsed = Number.parseInt(textContent.replaceAll(',', ''), 10);
@@ -51,17 +57,19 @@ function parseLabelEditForm(
 ): LabelSpec {
   const $form = $(formEl);
   const formId = $form.attr('id') ?? $form.attr('data-label-id') ?? '<unknown>';
+  rejectControlChars(formId, `Label form id in ${source}`);
 
   const $nameInput = $form.find('input[name="label[name]"]');
   if ($nameInput.length === 0) {
     throw new Error(`Label form ${formId} in ${source} is missing input[name="label[name]"]`);
   }
   const rawName = $nameInput.last().attr('value') ?? '';
+  rejectControlChars(rawName, `Label name in form ${formId} (${source})`);
 
   const $colorInput = $form.find('input[name="label[color]"]');
   if ($colorInput.length === 0) {
     throw new Error(
-      `Label form ${formId} (${quoteForLog(rawName)}) in ${source} is missing input[name="label[color]"]`,
+      `Label form ${formId} (${JSON.stringify(rawName)}) in ${source} is missing input[name="label[color]"]`,
     );
   }
   const rawColor = $colorInput.last().attr('value') ?? '';
@@ -92,6 +100,9 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
   let looksLikeLogin = false;
 
   for (const page of pages) {
+    rejectControlChars(page.source, 'HTML page source');
+    rejectTextControlChars(page.html, `HTML input (${page.source})`);
+
     const $ = load(page.html);
     $('template').remove();
 
@@ -171,6 +182,10 @@ export async function runParseCli(
   },
 ): Promise<number> {
   try {
+    for (const arg of argv) {
+      rejectControlChars(arg, 'CLI argument');
+    }
+
     const { values, positionals } = parseArgs({
       args: argv,
       allowPositionals: true,

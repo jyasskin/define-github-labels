@@ -1,20 +1,25 @@
 import * as z from 'zod';
-import { containsControlChars, quoteForLog } from './cli-utils.ts';
+import { containsControlChars } from './cli-utils.ts';
 
 export const LabelSpecSchema = z.object({
   name: z
     .string()
     .refine((val) => !containsControlChars(val), {
-      error: (iss) => `Label name ${quoteForLog(String(iss.input))} contains control characters`,
+      error: 'Label name contains control characters',
+      abort: true,
     })
     .trim()
     .min(1, { error: 'Label name must not be empty' }),
   color: z
     .string()
+    .refine((val) => !containsControlChars(val), {
+      error: 'Label color contains control characters',
+      abort: true,
+    })
     .trim()
     .regex(/^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, {
       error: (iss) =>
-        `Invalid hex color ${quoteForLog(String(iss.input))}: expected 3 or 6 hex digits`,
+        `Invalid hex color ${JSON.stringify(String(iss.input))}: expected 3 or 6 hex digits`,
     })
     .transform((val) => {
       const hex = val.replace(/^#/, '').toLowerCase();
@@ -79,8 +84,8 @@ export function addUniqueLabelSpec(
 
   const context = sourceContext ? ` while processing ${sourceContext}` : '';
   throw new Error(
-    `Conflicting definitions for label ${quoteForLog(spec.name)}${context}: ` +
-      `existing=${quoteForLog(JSON.stringify(existing))} vs new=${quoteForLog(JSON.stringify(spec))}`,
+    `Conflicting definitions for label ${JSON.stringify(spec.name)}${context}: ` +
+      `existing=${JSON.stringify(existing)} vs new=${JSON.stringify(spec)}`,
   );
 }
 
