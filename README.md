@@ -67,6 +67,10 @@ node src/sync-org-labels.ts --org <org> --labels labels.json --apply
   - Leaves non-default repository labels untouched.
 - **Safety & errors**: Runs in dry-run mode unless `--apply` is specified, and **fails fast** on the first GitHub API error.
 
+## Architecture Decisions
+
+Significant design choices and rejected alternatives are recorded in [docs/decisions/](docs/decisions/README.md).
+
 ## Development
 
 ```bash
