@@ -1,7 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { text } from 'node:stream/consumers';
-
-export type CliReadableStream = NodeJS.ReadableStream & { isTTY?: boolean };
 
 export interface WritableTextStream {
   write(chunk: string): unknown;
@@ -37,31 +34,19 @@ export function rejectTextControlChars(input: string, label: string): void {
 }
 
 /**
- * Reads UTF-8 text from `filePath`, or from `stdin` when `filePath` is
- * omitted or `'-'`, rejecting TTY stdin (when `filePath` is omitted) and
- * non-whitespace control characters.
+ * Reads UTF-8 text from `filePath`, rejecting empty paths, control characters
+ * in the path, and non-whitespace control characters in the file contents.
  */
-export async function readStdinOrFile(options: {
-  filePath: string | undefined;
-  stdin: CliReadableStream;
-  readUtf8?: (path: string) => Promise<string>;
-  ttyErrorMessage: string;
-}): Promise<string> {
-  let content: string;
-  let sourceLabel: string;
-  if (options.filePath === undefined || options.filePath === '-') {
-    if (options.filePath === undefined && options.stdin.isTTY) {
-      throw new Error(options.ttyErrorMessage);
-    }
-    content = await text(options.stdin);
-    sourceLabel = 'stdin input';
-  } else {
-    rejectControlChars(options.filePath, 'Input file path');
-    const readUtf8 = options.readUtf8 ?? ((path: string) => readFile(path, 'utf8'));
-    content = await readUtf8(options.filePath);
-    sourceLabel = `Input file ${JSON.stringify(options.filePath)}`;
+export async function readTextFile(
+  filePath: string,
+  readUtf8: (path: string) => Promise<string> = (path) => readFile(path, 'utf8'),
+): Promise<string> {
+  rejectControlChars(filePath, 'Input file path');
+  if (filePath.trim().length === 0) {
+    throw new Error('Input file path must not be empty');
   }
-  rejectTextControlChars(content, sourceLabel);
+  const content = await readUtf8(filePath);
+  rejectTextControlChars(content, `Input file ${JSON.stringify(filePath)}`);
   return content;
 }
 

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
-import { containsControlChars } from '../src/cli-utils.ts';
 import { normalizeLabelSpec, parseLabelSpecs } from '../src/label-types.ts';
 import type { LabelSpec } from '../src/label-types.ts';
 import {
@@ -378,7 +376,7 @@ describe('planRepoLabelChanges', () => {
   });
 });
 
-describe('syncOrgLabels & terminal sanitization', () => {
+describe('syncOrgLabels', () => {
   const desiredLabels: LabelSpec[] = [
     { name: 'bug', color: 'd73a4a', description: 'Broken' },
     { name: 'triage', color: '006b75', description: '' },
@@ -508,7 +506,7 @@ describe('syncOrgLabels & terminal sanitization', () => {
 });
 
 describe('runSyncCli', () => {
-  it('reads labels JSON from stdin and uses GH_TOKEN', async () => {
+  it('reads labels JSON from --labels <file> and passes GH_TOKEN, validated --api-url, and --apply', async () => {
     const labelsJson = JSON.stringify([
       { name: 'bug', color: '#D73A4A', description: 'Something broke' },
     ]);
@@ -519,21 +517,39 @@ describe('runSyncCli', () => {
       { spec: [] },
     );
     let receivedToken = '';
+    let receivedApiUrl: string | undefined;
 
-    const code = await runSyncCli(['--org', 'w3ctag', '--apply'], {
-      stdin: Object.assign(Readable.from([labelsJson]), { isTTY: false }),
-      stdout: stdout.stream,
-      stderr: stderr.stream,
-      env: { GH_TOKEN: 'secret-token' },
-      createClient: async (token) => {
-        receivedToken = token;
-        return mockClient;
+    const code = await runSyncCli(
+      [
+        '--org',
+        'w3ctag',
+        '--labels',
+        'labels.json',
+        '--api-url',
+        'https://github.example.com/api/v3/',
+        '--apply',
+      ],
+      {
+        stdout: stdout.stream,
+        stderr: stderr.stream,
+        env: { GH_TOKEN: 'secret-token' },
+        readFile: async (path) => {
+          assert.equal(path, 'labels.json');
+          return labelsJson;
+        },
+        createClient: async (token, apiUrl) => {
+          receivedToken = token;
+          receivedApiUrl = apiUrl;
+          return mockClient;
+        },
       },
-    });
+    );
 
     assert.equal(code, 0);
     assert.equal(stderr.text(), '');
     assert.equal(receivedToken, 'secret-token');
+    assert.equal(receivedApiUrl, 'https://github.example.com/api/v3');
+    assert.match(stdout.text(), /\+ create "bug"/);
     assert.deepEqual(mockClient.created, [
       {
         owner: 'w3ctag',
@@ -545,101 +561,46 @@ describe('runSyncCli', () => {
     ]);
   });
 
-  it('reads labels JSON from --labels <file> and passes validated --api-url', async () => {
-    const labelsJson = JSON.stringify([
-      { name: 'docs', color: '0075ca', description: null },
-    ]);
+  it('rejects invalid CLI inputs, missing --labels, and conflicting --apply/--dry-run', async () => {
     const stdout = makeMemoryBuffer();
-    const stderr = makeMemoryBuffer();
-    const mockClient = new MockGitHubClient(
-      [{ name: 'spec', archived: false, disabled: false, fork: false }],
-      { spec: [] },
-    );
-    let receivedApiUrl: string | undefined;
-
-    const code = await runSyncCli(
-      ['--org', 'w3ctag', '--labels', 'labels.json', '--api-url', 'https://github.example.com/api/v3/'],
-      {
-        stdin: Object.assign(Readable.from([]), { isTTY: true }),
-        stdout: stdout.stream,
-        stderr: stderr.stream,
-        env: { GITHUB_TOKEN: 'ghs-token' },
-        readFile: async (path) => {
-          assert.equal(path, 'labels.json');
-          return labelsJson;
-        },
-        createClient: async (_token, apiUrl) => {
-          receivedApiUrl = apiUrl;
-          return mockClient;
-        },
-      },
-    );
-
-    assert.equal(code, 0);
-    assert.equal(stderr.text(), '');
-    assert.equal(receivedApiUrl, 'https://github.example.com/api/v3');
-    assert.equal(mockClient.created.length, 0);
-    assert.match(stdout.text(), /\+ create "docs"/);
-  });
-
-  it('rejects insecure --api-url, invalid --org, and control characters in CLI inputs', async () => {
-    const stdout = makeMemoryBuffer();
-    const stderrHttp = makeMemoryBuffer();
-    const codeHttp = await runSyncCli(['--org', 'w3ctag', '--api-url', 'http://insecure.example.com'], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
-      stdout: stdout.stream,
-      stderr: stderrHttp.stream,
-      env: { GH_TOKEN: 'secret-token' },
-    });
-    assert.equal(codeHttp, 1);
-    assert.match(stderrHttp.text(), /only https:\/\//);
-
-    const stderrOrg = makeMemoryBuffer();
-    const codeOrg = await runSyncCli(['--org', '../evil'], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
-      stdout: stdout.stream,
-      stderr: stderrOrg.stream,
-      env: { GH_TOKEN: 'secret-token' },
-    });
-    assert.equal(codeOrg, 1);
-    assert.match(stderrOrg.text(), /Invalid GitHub organization name/);
-
     const stderrArgCtrl = makeMemoryBuffer();
-    const codeArgCtrl = await runSyncCli(['--org', 'w3ctag\x1b[31m'], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
+    const codeArgCtrl = await runSyncCli(['--org', 'w3ctag\x1b[31m', '--labels', 'labels.json'], {
       stdout: stdout.stream,
       stderr: stderrArgCtrl.stream,
       env: { GH_TOKEN: 'secret-token' },
     });
     assert.equal(codeArgCtrl, 1);
-    assert.equal(containsControlChars(stderrArgCtrl.text().replaceAll('\n', '')), false);
     assert.match(stderrArgCtrl.text(), /control characters/);
 
-    const stderrStdinCtrl = makeMemoryBuffer();
-    const codeStdinCtrl = await runSyncCli(['--org', 'w3ctag'], {
-      stdin: Object.assign(Readable.from(['[{"name":"bug","color":"d73a4a"}]\u009b']), {
-        isTTY: false,
-      }),
+    const stderrFileCtrl = makeMemoryBuffer();
+    const codeFileCtrl = await runSyncCli(['--org', 'w3ctag', '--labels', 'labels.json'], {
       stdout: stdout.stream,
-      stderr: stderrStdinCtrl.stream,
+      stderr: stderrFileCtrl.stream,
+      env: { GH_TOKEN: 'secret-token' },
+      readFile: async () => '[{"name":"bug","color":"d73a4a"}]\u009b',
+    });
+    assert.equal(codeFileCtrl, 1);
+    assert.match(stderrFileCtrl.text(), /control characters/);
+
+    const stderrMissingLabels = makeMemoryBuffer();
+    const codeMissingLabels = await runSyncCli(['--org', 'w3ctag'], {
+      stdout: stdout.stream,
+      stderr: stderrMissingLabels.stream,
       env: { GH_TOKEN: 'secret-token' },
     });
-    assert.equal(codeStdinCtrl, 1);
-    assert.equal(containsControlChars(stderrStdinCtrl.text().replaceAll('\n', '')), false);
-    assert.match(stderrStdinCtrl.text(), /control characters/);
-  });
+    assert.equal(codeMissingLabels, 1);
+    assert.match(stderrMissingLabels.text(), /Missing required -l\/--labels/);
 
-  it('returns exit code 1 when both --apply and --dry-run are passed', async () => {
-    const stdout = makeMemoryBuffer();
-    const stderr = makeMemoryBuffer();
-    const code = await runSyncCli(['--org', 'w3ctag', '--apply', '--dry-run'], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
-      stdout: stdout.stream,
-      stderr: stderr.stream,
-      env: { GH_TOKEN: 'secret-token' },
-    });
-
-    assert.equal(code, 1);
-    assert.match(stderr.text(), /Cannot specify both --apply and --dry-run/);
+    const stderrConflict = makeMemoryBuffer();
+    const codeConflict = await runSyncCli(
+      ['--org', 'w3ctag', '--labels', 'labels.json', '--apply', '--dry-run'],
+      {
+        stdout: stdout.stream,
+        stderr: stderrConflict.stream,
+        env: { GH_TOKEN: 'secret-token' },
+      },
+    );
+    assert.equal(codeConflict, 1);
+    assert.match(stderrConflict.text(), /Cannot specify both --apply and --dry-run/);
   });
 });

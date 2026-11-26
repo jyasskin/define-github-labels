@@ -15,7 +15,7 @@ As established in [0001-record-architecture-decisions.md](./0001-record-architec
 | ADR | Title | Summary |
 | --- | --- | --- |
 | [0001](./0001-record-architecture-decisions.md) | Record Living Architecture Decisions in Markdown | Living Markdown ADRs updated in place, with `draft/` and `obsolete/` subdirectories |
-| [0002](./0002-two-script-html-and-json-pipeline.md) | Split HTML Extraction and Repository Sync into Two JSON-Connected Scripts | Parse browser-saved HTML and sync repos in separate JSON-piped CLIs |
+| [0002](./0002-two-script-html-and-json-pipeline.md) | Split HTML Extraction and Repository Sync into Two JSON-Connected Scripts | Parse browser-saved HTML to JSON on `stdout` and sync repos from a JSON file in two CLIs |
 | [0003](./0003-native-node-typescript-runtime.md) | Run Native TypeScript on Node.js 26 LTS | Execute `.ts` directly on Node 26 using erasable syntax and `tsc --noEmit` |
 | [0004](./0004-use-octokit-for-github-rest-api.md) | Use Octokit for GitHub REST API Access | Lazy-load `octokit` behind a narrow interface for pagination, retries, and rate limits |
 | [0005](./0005-parse-cli-arguments-with-node-parseargs.md) | Parse CLI Arguments with Built-in `node:util` `parseArgs` | Use `parseArgs` with explicit `HELP_TEXT` and injectable CLI I/O streams |

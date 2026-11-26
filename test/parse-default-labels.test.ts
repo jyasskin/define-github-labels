@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { parseDefaultLabelsHtml, runParseCli } from '../src/parse-default-labels.ts';
 import { makeMemoryBuffer } from '../test-helpers/memory-stream.ts';
@@ -246,68 +245,40 @@ describe('parseDefaultLabelsHtml', () => {
 });
 
 describe('runParseCli', () => {
-  it('writes parsed JSON to --output file from input file paths', async () => {
+  it('writes parsed JSON to stdout from input file paths', async () => {
     const html = `
       <span class="js-labels-count">1</span>
       ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken', colorBeforeName: true })}
     `;
     const stdout = makeMemoryBuffer();
     const stderr = makeMemoryBuffer();
-    const written = new Map<string, string>();
 
-    const code = await runParseCli(['page1.html', '-o', 'labels.json'], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
+    const code = await runParseCli(['page1.html'], {
       stdout: stdout.stream,
       stderr: stderr.stream,
       readFile: async (path) => {
         assert.equal(path, 'page1.html');
         return html;
       },
-      writeFile: async (path, content) => {
-        written.set(path, content);
-      },
-    });
-
-    assert.equal(code, 0);
-    assert.equal(stderr.text(), '');
-    assert.equal(stdout.text(), '');
-    assert.deepEqual(JSON.parse(written.get('labels.json') ?? ''), [
-      { name: 'bug', color: 'd73a4a', description: 'Broken' },
-    ]);
-  });
-
-  it('reads HTML from stdin when no file arguments are provided', async () => {
-    const html = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'docs', color: '#0075ca', description: 'Documentation' })}
-    `;
-    const stdout = makeMemoryBuffer();
-    const stderr = makeMemoryBuffer();
-
-    const code = await runParseCli([], {
-      stdin: Object.assign(Readable.from([html]), { isTTY: false }),
-      stdout: stdout.stream,
-      stderr: stderr.stream,
     });
 
     assert.equal(code, 0);
     assert.equal(stderr.text(), '');
     assert.deepEqual(JSON.parse(stdout.text()), [
-      { name: 'docs', color: '0075ca', description: 'Documentation' },
+      { name: 'bug', color: 'd73a4a', description: 'Broken' },
     ]);
   });
 
-  it('returns exit code 1 when no files are given on a TTY', async () => {
+  it('returns exit code 1 when no HTML input files are given', async () => {
     const stdout = makeMemoryBuffer();
     const stderr = makeMemoryBuffer();
 
     const code = await runParseCli([], {
-      stdin: Object.assign(Readable.from([]), { isTTY: true }),
       stdout: stdout.stream,
       stderr: stderr.stream,
     });
 
     assert.equal(code, 1);
-    assert.match(stderr.text(), /No HTML input files provided/);
+    assert.match(stderr.text(), /At least one HTML input file is required/);
   });
 });

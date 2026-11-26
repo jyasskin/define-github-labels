@@ -1,16 +1,15 @@
 #!/usr/bin/env node
 
-import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { load } from 'cheerio';
 import type { CheerioAPI } from 'cheerio';
 import {
-  readStdinOrFile,
+  readTextFile,
   rejectControlChars,
   rejectTextControlChars,
   writeCliError,
 } from './cli-utils.ts';
-import type { CliReadableStream, WritableTextStream } from './cli-utils.ts';
+import type { WritableTextStream } from './cli-utils.ts';
 import { addUniqueLabelSpec, normalizeLabelSpec } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
 
@@ -20,11 +19,9 @@ export interface HtmlPageInput {
 }
 
 export interface ParseCliIO {
-  stdin: CliReadableStream;
   stdout: WritableTextStream;
   stderr: WritableTextStream;
   readFile?: (path: string) => Promise<string>;
-  writeFile?: (path: string, content: string) => Promise<void>;
 }
 
 function extractLabelsCount($: CheerioAPI, source: string): number | undefined {
@@ -158,16 +155,14 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
   return labels;
 }
 
-const HELP_TEXT = `Usage: parse-default-labels [options] [html-file ...]
+const HELP_TEXT = `Usage: parse-default-labels [options] <html-file> [html-file ...]
 
 Parse one or more saved GitHub organization settings/repository-defaults HTML
-pages and output a normalized JSON array of { name, color, description } objects.
-
-If no files are given (or '-' is passed), reads HTML from stdin.
+pages and write a normalized JSON array of { name, color, description } objects
+to stdout.
 
 Options:
-  -o, --output <file>  Write JSON output to <file> instead of stdout
-  -h, --help           Show this help message
+  -h, --help  Show this help message
 `;
 
 /**
@@ -176,7 +171,6 @@ Options:
 export async function runParseCli(
   argv: string[],
   io: ParseCliIO = {
-    stdin: process.stdin,
     stdout: process.stdout,
     stderr: process.stderr,
   },
@@ -190,7 +184,6 @@ export async function runParseCli(
       args: argv,
       allowPositionals: true,
       options: {
-        output: { type: 'string', short: 'o' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -200,44 +193,21 @@ export async function runParseCli(
       return 0;
     }
 
-    const writeUtf8 = io.writeFile ?? ((path: string, content: string) => writeFile(path, content, 'utf8'));
+    if (positionals.length === 0) {
+      throw new Error('At least one HTML input file is required.\n\n' + HELP_TEXT);
+    }
+
     const pages: HtmlPageInput[] = [];
 
-    if (positionals.length === 0) {
-      const html = await readStdinOrFile({
-        filePath: undefined,
-        stdin: io.stdin,
-        readUtf8: io.readFile,
-        ttyErrorMessage: 'No HTML input files provided and stdin is a TTY.\n\n' + HELP_TEXT,
-      });
-      pages.push({ source: 'stdin', html });
-    } else {
-      let readStdinAlready = false;
-      for (const filePath of positionals) {
-        if (filePath === '-') {
-          if (readStdinAlready) {
-            throw new Error("Cannot read stdin ('-') more than once");
-          }
-          readStdinAlready = true;
-        }
-        const html = await readStdinOrFile({
-          filePath,
-          stdin: io.stdin,
-          readUtf8: io.readFile,
-          ttyErrorMessage: 'No HTML input files provided and stdin is a TTY.\n\n' + HELP_TEXT,
-        });
-        pages.push({ source: filePath === '-' ? 'stdin' : filePath, html });
-      }
+    for (const filePath of positionals) {
+      const html = await readTextFile(filePath, io.readFile);
+      pages.push({ source: filePath, html });
     }
 
     const labels = parseDefaultLabelsHtml(pages);
     const jsonOutput = `${JSON.stringify(labels, null, 2)}\n`;
 
-    if (values.output) {
-      await writeUtf8(values.output, jsonOutput);
-    } else {
-      io.stdout.write(jsonOutput);
-    }
+    io.stdout.write(jsonOutput);
     return 0;
   } catch (error: unknown) {
     return writeCliError(io.stderr, error);

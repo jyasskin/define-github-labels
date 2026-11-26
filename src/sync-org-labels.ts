@@ -3,11 +3,11 @@
 import { parseArgs } from 'node:util';
 import type { Octokit } from 'octokit';
 import {
-  readStdinOrFile,
+  readTextFile,
   rejectControlChars,
   writeCliError,
 } from './cli-utils.ts';
-import type { CliReadableStream, WritableTextStream } from './cli-utils.ts';
+import type { WritableTextStream } from './cli-utils.ts';
 import { parseLabelSpecs } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
 
@@ -107,7 +107,6 @@ export interface SyncSummary {
 }
 
 export interface SyncCliIO {
-  stdin: CliReadableStream;
   stdout: WritableTextStream;
   stderr: WritableTextStream;
   env?: NodeJS.ProcessEnv;
@@ -557,17 +556,16 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<Sync
   };
 }
 
-const HELP_TEXT = `Usage: sync-org-labels --org <org> [options]
+const HELP_TEXT = `Usage: sync-org-labels --org <org> --labels <file> [options]
 
 Ensure all default labels from JSON input exist with matching casing, color,
 and description across a GitHub organization's repositories.
 
-Reads labels JSON from --labels <file> or from stdin if omitted (or '-').
 Authenticates strictly via GH_TOKEN or GITHUB_TOKEN environment variables.
 
 Options:
       --org <org>            Target GitHub organization (required)
-  -l, --labels <file>        Path to labels JSON file (default: stdin, or '-')
+  -l, --labels <file>        Path to labels JSON file (required)
       --apply                Write label changes to GitHub (default is dry-run)
   -n, --dry-run              Preview planned changes without writing (default)
       --include-forks        Also target forked repositories (skipped by default)
@@ -583,7 +581,6 @@ Options:
 export async function runSyncCli(
   argv: string[],
   io: SyncCliIO = {
-    stdin: process.stdin,
     stdout: process.stdout,
     stderr: process.stderr,
   },
@@ -630,12 +627,11 @@ export async function runSyncCli(
     const apiUrl =
       values['api-url'] !== undefined ? validateApiBaseUrl(values['api-url']) : undefined;
 
-    const labelsJsonText = await readStdinOrFile({
-      filePath: values.labels,
-      stdin: io.stdin,
-      readUtf8: io.readFile,
-      ttyErrorMessage: 'No --labels file provided and stdin is a TTY',
-    });
+    if (values.labels === undefined || values.labels.trim().length === 0) {
+      throw new Error('Missing required -l/--labels <file> flag');
+    }
+
+    const labelsJsonText = await readTextFile(values.labels, io.readFile);
 
     let parsedJson: unknown;
     try {
