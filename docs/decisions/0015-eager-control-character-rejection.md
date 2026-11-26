@@ -1,27 +1,21 @@
-# 15. Reject Control Characters Eagerly Instead of Escaping Output
+# 15. Rely on Domain Validators and Safe Serializers Instead of Pervasive Control-Character Rejection
 
 Date: 2026-11-22
-Updated: 2026-11-25
+Updated: 2026-11-27
 
 ## Context
 
-Untrusted CLI flags, saved HTML pages (including numeric character references such as `&#10;` or `&#27;`), JSON label files, or remote repository label data could contain C0 (`U+0000`–`U+001F`), DEL (`U+007F`), or C1 (`U+0080`–`U+009F`) control characters.
-Unchecked control characters risk terminal escape injection in dry-run diffs and error output or corrupted label names and descriptions.
+Strings flow through both CLIs from CLI arguments, saved HTML pages, JSON label files, environment variables, and GitHub REST API responses.
+Because "absence of control characters" is not represented in TypeScript's `string` type, maintaining a cross-cutting control-character invariant across every internal function boundary adds boilerplate and is easy to drift out of sync.
 
 ## Considered Options
 
-- **Sanitize all logged and thrown strings on output (`escapeControlChars` / `quoteForLog`)** — Initially implemented in `src/cli-utils.ts`, but meant every log, warning, and error formatter had to defensively escape characters that have no legitimate reason to appear in any input or label data.
-- **Rely solely on `LabelSpecSchema` string checks** — Misses CLI arguments, file paths, raw HTML/JSON files, form IDs, `.js-labels-count`, and remote repository labels returned by GitHub.
-- **Reject control characters eagerly at every input boundary and drop escaping helpers** — Eliminates control characters once on ingress instead of working around them on output.
+- **Sanitize all logged and thrown strings on output (`escapeControlChars` / `quoteForLog`)** — Initially implemented in `src/cli-utils.ts`, but added defensive escaping wrappers across every log and error formatter for terminal-output concerns outside the state-changing threat model.
+- **Reject control characters eagerly at every input boundary (`containsControlChars` / `rejectControlChars` / `rejectTextControlChars`)** — Previously used across all four `src/` files, but duplicated checks already enforced by strict domain regexes (`ORG_NAME_PATTERN`, `REPO_NAME_PATTERN`, hex color, `/^\d+(?:,\d+)*$/`) and safe serializers (`JSON.parse`, `JSON.stringify`, Octokit's `encodeURIComponent`).
+  It also created a denial-of-service footgun: an unrelated repository-specific label containing a control character aborted the entire organization sync under fail-fast (ADR 0012).
+- **Validate only at credential and identifier boundaries and rely on safe serializers** — Keeps security checks localized to genuinely exploitable sinks (ADR 0017) without cross-cutting control-character helpers.
 
 ## Decision
 
-Replace `escapeControlChars` and `quoteForLog` with `rejectControlChars` and `rejectTextControlChars` in `src/cli-utils.ts`:
-
-- Reject any C0, DEL, or C1 control character (`rejectControlChars`) eagerly on CLI `argv` in both CLIs, file paths, org/repo/URL/token validators, HTML form IDs and `.js-labels-count`, all `LabelSpecSchema` fields (`abort: true` so decoded HTML entities like `&#27;` fail cleanly), and both desired and existing remote repository labels in `planRepoLabelChanges`.
-- Reject non-whitespace control characters (`rejectTextControlChars`, allowing `\t`, `\n`, `\r`) immediately when reading input files in `readTextFile` and HTML pages in `parseDefaultLabelsHtml`.
-- Format values in error and diff messages directly with `JSON.stringify`.
-
-## Consequences
-
-If a remote repository already contains an existing label with control characters, synchronization aborts rather than printing an escaped diff, and internal errors thrown directly by third-party libraries pass through `writeCliError` verbatim.
+Remove `containsControlChars`, `rejectControlChars`, and `rejectTextControlChars` from `src/cli-utils.ts` and all callers across `src/`.
+Keep `TOKEN_DISALLOWED_CHARS` in `readGitHubToken` (`src/sync-org-labels.ts`) to guard the HTTP `Authorization` header, keep strict ASCII domain regexes for org names, repo names, hex colors, and `.js-labels-count`, and rely on `JSON.stringify` and Octokit's URL template encoding at output and API sinks.

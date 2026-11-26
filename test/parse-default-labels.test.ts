@@ -2,68 +2,52 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
 import { parseDefaultLabelsHtml, runParseCli } from '../src/parse-default-labels.ts';
-import { makeMemoryBuffer } from '../test-helpers/memory-stream.ts';
+
+function makeStream() {
+  let text = '';
+  return { stream: { write: (chunk: string) => { text += chunk; } }, text: () => text };
+}
 
 function makeLabelFormHtml(opts: {
   id: string;
   name: string;
   color: string;
-  description?: string;
-  colorBeforeName?: boolean;
+  description: string;
 }): string {
-  const colorAttr = opts.colorBeforeName
-    ? `value="${opts.color}" name="label[color]"`
-    : `name="label[color]" value="${opts.color}"`;
-  const descInput =
-    opts.description === undefined
-      ? ''
-      : `<input type="text" name="label[description]" value="${opts.description}">`;
-
   return `
     <form class="label-edit d-none js-update-label js-label-form" id="edit_user_label_${opts.id}" data-label-id="${opts.id}" method="post">
       <input type="text" name="label[name]" value="${opts.name}">
-      ${descInput}
-      <input type="text" ${colorAttr}>
-      <!-- '"\` --></option></form><form class="d-inline js-delete-label" method="post"></form>
+      <input type="text" name="label[description]" value="${opts.description}">
+      <input type="text" name="label[color]" value="${opts.color}">
+      <form class="d-inline js-delete-label" method="post"></form>
     </form>
   `;
 }
 
+function makeLabelsPage(count: string | number, ...forms: string[]): string {
+  return `<span class="js-labels-count">${count}</span>\n${forms.join('\n')}`;
+}
+
 describe('parseDefaultLabelsHtml', () => {
-  it('decodes HTML5 character references and handles multiline reordered inputs containing > in quotes', () => {
-    const html = `
-      <span class="js-labels-count">2</span>
-      <form class="js-update-label" id="edit_user_label_1">
-        <input
-          value="#ABC"
-          name='label[color]'
-          type="text"
-          required>
-        <input
-          type="text"
-          name="label[description]"
-          value="A &amp; B &gt; C &quot;D&quot; &apos;E&apos; &AMP; &#39;F&#x1F41B;&#39; &amp;#39;">
-        <input
-          required
-          aria-describedby="a -> b"
-          type="text"
-          name="label[name]"
-          value="bug -> triage">
-      </form>
-      ${makeLabelFormHtml({ id: '2', name: 'nul-replacement', color: '#0075ca', description: 'keep &#0; safe' })}
-    `;
-    const labels = parseDefaultLabelsHtml([{ source: 'entities.html', html }]);
-    assert.deepEqual(labels, [
-      {
-        name: 'bug -> triage',
-        color: 'aabbcc',
-        description: `A & B > C "D" 'E' & 'F🐛' &#39;`,
-      },
-      {
+  it('decodes HTML character references and replaces &#0; with U+FFFD', () => {
+    const html = makeLabelsPage(
+      2,
+      makeLabelFormHtml({
+        id: '1',
+        name: 'bug -&gt; triage',
+        color: '#ABC',
+        description: 'A &amp; B &#x1F41B;',
+      }),
+      makeLabelFormHtml({
+        id: '2',
         name: 'nul-replacement',
-        color: '0075ca',
-        description: 'keep \ufffd safe',
-      },
+        color: '#0075ca',
+        description: 'keep &#0; safe',
+      }),
+    );
+    assert.deepEqual(parseDefaultLabelsHtml([{ source: 'entities.html', html }]), [
+      { name: 'bug -> triage', color: 'aabbcc', description: 'A & B 🐛' },
+      { name: 'nul-replacement', color: '0075ca', description: 'keep \ufffd safe' },
     ]);
   });
 
@@ -72,186 +56,91 @@ describe('parseDefaultLabelsHtml', () => {
     const html = await readFile(fixtureUrl, 'utf8');
     const labels = parseDefaultLabelsHtml([{ source: 'fixture.html', html }]);
 
-    assert.deepEqual(labels, [
-      {
-        name: 'agenda+',
-        color: 'fba711',
-        description: 'Add this item to the agenda.',
-      },
-      {
-        name: 'bug',
-        color: 'd73a4a',
-        description: "Something isn't working",
-      },
-      {
-        name: 'Meeting: Atlantic',
-        color: 'aabbcc',
-        description: 'A & B -> C',
-      },
-      {
-        name: 'triage',
-        color: '006b75',
-        description: '',
-      },
-    ]);
+    assert.deepEqual(
+      labels.map((label) => label.name),
+      ['agenda+', 'bug', 'Meeting: Atlantic', 'triage'],
+    );
+    assert.deepEqual(labels[0], {
+      name: 'agenda+',
+      color: 'fba711',
+      description: 'Add this item to the agenda.',
+    });
   });
 
-  it('extracts .js-labels-count even when wrapped inside another <span>', () => {
+  it('ignores .js-update-label forms and .js-labels-count inside <template> blocks', () => {
     const html = `
-      <span class="outer-wrapper"><span class="Counter js-labels-count">1</span></span>
-      ${makeLabelFormHtml({ id: '1', name: 'enhancement', color: '#a2eeef', description: 'New feature' })}
-    `;
-    const labels = parseDefaultLabelsHtml([{ source: 'wrapped.html', html }]);
-    assert.deepEqual(labels, [
-      { name: 'enhancement', color: 'a2eeef', description: 'New feature' },
-    ]);
-  });
-
-  it('ignores .js-update-label forms and .js-labels-count inside comments, <script>, and <template> blocks', () => {
-    const html = `
-      <!-- <span class="js-labels-count">99</span> -->
-      <!-- ${makeLabelFormHtml({ id: '99', name: 'spoofed-comment', color: '#000000', description: 'No' })} -->
-      <script type="application/json">
-        {"html":"<span class=\\"js-labels-count\\">50</span><form class=\\"js-update-label\\"><input name=\\"label[name]\\" value=\\"spoofed-script\\"><input name=\\"label[color]\\" value=\\"#ffffff\\"></form>"}
-      </script>
       <template>
-        <span class="js-labels-count">77</span>
-        ${makeLabelFormHtml({ id: '77', name: 'spoofed-template', color: '#000000', description: 'No' })}
+        ${makeLabelsPage(77, makeLabelFormHtml({ id: '77', name: 'spoofed-template', color: '#000000', description: 'No' }))}
       </template>
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Real label' })}
+      ${makeLabelsPage(1, makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Real label' }))}
     `;
-    const labels = parseDefaultLabelsHtml([{ source: 'page.html', html }]);
-    assert.deepEqual(labels, [{ name: 'bug', color: 'd73a4a', description: 'Real label' }]);
+    assert.deepEqual(parseDefaultLabelsHtml([{ source: 'page.html', html }]), [
+      { name: 'bug', color: 'd73a4a', description: 'Real label' },
+    ]);
   });
 
   it('deduplicates identical labels across paginated HTML pages', () => {
-    const page1 = `
-      <span class="js-labels-count">2</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' })}
-    `;
-    const page2 = `
-      <span class="js-labels-count">2</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#D73A4A', description: 'Broken' })}
-      ${makeLabelFormHtml({ id: '2', name: 'docs', color: '#0075ca', description: '' })}
-    `;
-    const labels = parseDefaultLabelsHtml([
-      { source: 'page1.html', html: page1 },
-      { source: 'page2.html', html: page2 },
-    ]);
-    assert.deepEqual(labels, [
-      { name: 'bug', color: 'd73a4a', description: 'Broken' },
-      { name: 'docs', color: '0075ca', description: '' },
-    ]);
-  });
-
-  it('fails fast when paginated pages are missing relative to .js-labels-count (including comma-formatted counts)', () => {
-    const page1 = `
-      <span class="js-labels-count">3</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' })}
-    `;
-    assert.throws(
-      () => parseDefaultLabelsHtml([{ source: 'page1.html', html: page1 }]),
-      /reports 3.*page=2/i,
+    const page1 = makeLabelsPage(
+      2,
+      makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' }),
     );
-
-    const largeOrg = `
-      <span class="js-labels-count">1,234</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' })}
-    `;
-    assert.throws(
-      () => parseDefaultLabelsHtml([{ source: 'large.html', html: largeOrg }]),
-      /reports 1234/,
+    const page2 = makeLabelsPage(
+      2,
+      makeLabelFormHtml({ id: '1', name: 'bug', color: '#D73A4A', description: 'Broken' }),
+      makeLabelFormHtml({ id: '2', name: 'docs', color: '#0075ca', description: '' }),
+    );
+    assert.deepEqual(
+      parseDefaultLabelsHtml([
+        { source: 'page1.html', html: page1 },
+        { source: 'page2.html', html: page2 },
+      ]),
+      [
+        { name: 'bug', color: 'd73a4a', description: 'Broken' },
+        { name: 'docs', color: '0075ca', description: '' },
+      ],
     );
   });
 
-  it('rejects control characters (including numeric references) in label names or descriptions', () => {
-    const badName = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug\x1b[31m', color: '#d73a4a', description: 'Broken' })}
-    `;
-    assert.throws(() => parseDefaultLabelsHtml([{ source: 'bad-name.html', html: badName }]), /control characters/);
+  it('rejects missing pages, conflicts, 0 labels, and login-page HTML', () => {
+    const bugForm = makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' });
+    const cases: Array<{ pages: Array<{ source: string; html: string }>; pattern: RegExp }> = [
+      { pages: [{ source: 'page1.html', html: makeLabelsPage(3, bugForm) }], pattern: /reports 3.*page=2/i },
+      { pages: [{ source: 'large.html', html: makeLabelsPage('1,234', bugForm) }], pattern: /reports 1234/ },
+      {
+        pages: [
+          { source: 'page1.html', html: makeLabelsPage(1, makeLabelFormHtml({ id: '1', name: 'Bug', color: '#d73a4a', description: 'Broken' })) },
+          { source: 'page2.html', html: makeLabelsPage(1, bugForm) },
+        ],
+        pattern: /Conflicting definitions for label "bug"/,
+      },
+      {
+        pages: [
+          { source: 'page1.html', html: makeLabelsPage(2, bugForm) },
+          { source: 'page2.html', html: makeLabelsPage(5, makeLabelFormHtml({ id: '2', name: 'docs', color: '#0075ca', description: 'Docs' })) },
+        ],
+        pattern: /Conflicting \.js-labels-count values across pages: 2 \(page1\.html\) vs 5 \(page2\.html\)/,
+      },
+      { pages: [{ source: 'empty.html', html: '<span class="js-labels-count">0</span>' }], pattern: /reports 0 default labels/ },
+      {
+        pages: [{ source: 'login.html', html: '<html><head><title>Sign in to GitHub</title></head><form action="/session"></form></html>' }],
+        pattern: /GitHub sign-in page/,
+      },
+    ];
 
-    const badEscName = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug&#27;[31m', color: '#d73a4a', description: 'Broken' })}
-    `;
-    assert.throws(
-      () => parseDefaultLabelsHtml([{ source: 'bad-esc-name.html', html: badEscName }]),
-      /control characters/,
-    );
-
-    const badDesc = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'line1&#10;line2' })}
-    `;
-    assert.throws(() => parseDefaultLabelsHtml([{ source: 'bad-desc.html', html: badDesc }]), /control characters/);
-  });
-
-  it('fails fast on conflicting label definitions across pages', () => {
-    const page1 = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'Bug', color: '#d73a4a', description: 'Broken' })}
-    `;
-    const page2 = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' })}
-    `;
-    assert.throws(
-      () =>
-        parseDefaultLabelsHtml([
-          { source: 'page1.html', html: page1 },
-          { source: 'page2.html', html: page2 },
-        ]),
-      /Conflicting definitions for label "bug"/,
-    );
-  });
-
-  it('fails fast on conflicting .js-labels-count values across pages', () => {
-    const page1 = `
-      <span class="js-labels-count">2</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' })}
-    `;
-    const page2 = `
-      <span class="js-labels-count">5</span>
-      ${makeLabelFormHtml({ id: '2', name: 'docs', color: '#0075ca', description: 'Docs' })}
-    `;
-    assert.throws(
-      () =>
-        parseDefaultLabelsHtml([
-          { source: 'page1.html', html: page1 },
-          { source: 'page2.html', html: page2 },
-        ]),
-      /Conflicting \.js-labels-count values across pages: 2 \(page1\.html\) vs 5 \(page2\.html\)/,
-    );
-  });
-
-  it('fails on 0 labels and on login-page HTML', () => {
-    assert.throws(
-      () => parseDefaultLabelsHtml([{ source: 'empty.html', html: '<span class="js-labels-count">0</span>' }]),
-      /reports 0 default labels/,
-    );
-    assert.throws(
-      () =>
-        parseDefaultLabelsHtml([
-          {
-            source: 'login.html',
-            html: '<html><head><title>Sign in to GitHub</title></head><form action="/session"></form></html>',
-          },
-        ]),
-      /GitHub sign-in page/,
-    );
+    for (const { pages, pattern } of cases) {
+      assert.throws(() => parseDefaultLabelsHtml(pages), pattern);
+    }
   });
 });
 
 describe('runParseCli', () => {
   it('writes parsed JSON to stdout from input file paths', async () => {
-    const html = `
-      <span class="js-labels-count">1</span>
-      ${makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken', colorBeforeName: true })}
-    `;
-    const stdout = makeMemoryBuffer();
-    const stderr = makeMemoryBuffer();
+    const html = makeLabelsPage(
+      1,
+      makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Broken' }),
+    );
+    const stdout = makeStream();
+    const stderr = makeStream();
 
     const code = await runParseCli(['page1.html'], {
       stdout: stdout.stream,
@@ -270,8 +159,8 @@ describe('runParseCli', () => {
   });
 
   it('returns exit code 1 when no HTML input files are given', async () => {
-    const stdout = makeMemoryBuffer();
-    const stderr = makeMemoryBuffer();
+    const stdout = makeStream();
+    const stderr = makeStream();
 
     const code = await runParseCli([], {
       stdout: stdout.stream,

@@ -1,6 +1,7 @@
-# 8. Target Active Non-Fork Repositories by Default
+# 8. Target Active Non-Fork Repositories
 
 Date: 2026-11-22
+Updated: 2026-11-27
 
 ## Context
 
@@ -11,9 +12,9 @@ GitHub's REST API rejects label writes on archived or disabled repositories, whi
 
 - **Target every repository returned for the organization** — Fails on archived or disabled repositories and mutates forks whose labels may track an upstream project rather than organization defaults.
 - **Skip repositories with Issues disabled (`has_issues: false`)** — Misses pull-request-only repositories that still rely on organization labels for pull request triage.
-- **Target non-archived, non-disabled, non-fork repositories by default, with explicit CLI overrides** — Protects forks and read-only repositories out of the box while still covering private and pull-request-only repositories.
+- **Target active non-fork repositories by default with `--include-forks`, `--repo`, and `--exclude-repo` overrides** — Previously used in `selectTargetRepos` and `runSyncCli`, but added ~90 lines of selector parsing, warning plumbing, and flag handling for secondary filtering workflows.
+- **Always target non-archived, non-disabled, non-fork repositories** — Protects forks and read-only repositories out of the box while keeping repository selection trivial to review.
 
 ## Decision
 
-Select target repositories in `selectTargetRepos` (`src/sync-org-labels.ts`) by including all non-archived, non-disabled, non-fork repositories in the organization, including private repositories and repositories with Issues disabled.
-Provide `--include-forks`, repeatable `--repo <name>`, and repeatable `--exclude-repo <name>` flags to override the default set, failing fast on unknown `--repo` names and emitting a warning on `stderr` when an explicitly requested `--repo` is skipped because it is archived, disabled, or a fork (without `--include-forks`).
+Select target repositories in `selectTargetRepos` (`src/sync-org-labels.ts`) by including all non-archived, non-disabled, non-fork repositories in the organization, including private repositories and repositories with Issues disabled, sorted alphabetically by name.

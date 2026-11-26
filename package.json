@@ -14,7 +14,7 @@
   "scripts": {
     "parse-default-labels": "node src/parse-default-labels.ts",
     "sync-org-labels": "node src/sync-org-labels.ts",
-    "test": "node --test",
+    "test": "node --test 'test/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

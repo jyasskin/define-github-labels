@@ -1,6 +1,7 @@
 # 6. Run Tests with Built-in node:test
 
 Date: 2026-11-22
+Updated: 2026-11-27
 
 ## Context
 
@@ -14,7 +15,7 @@ Unit and integration tests need to run directly against native `.ts` ESM source 
 
 ## Decision
 
-Write all test suites in `test/` using `describe` and `it` from `node:test` and `assert` from `node:assert/strict`, executed directly via `node --test`.
+Write all test suites in `test/*.test.ts` using `describe` and `it` from `node:test` and `assert` from `node:assert/strict`, executed directly via `node --test 'test/*.test.ts'`.
 
 ## Consequences
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Octokit } from 'octokit';
 import { normalizeLabelSpec, parseLabelSpecs } from '../src/label-types.ts';
 import type { LabelSpec } from '../src/label-types.ts';
 import {
@@ -8,53 +9,70 @@ import {
   runSyncCli,
   selectTargetRepos,
   syncOrgLabels,
-  validateApiBaseUrl,
   validateOrgName,
   validateRepoName,
 } from '../src/sync-org-labels.ts';
-import type {
-  CreateLabelParams,
-  GitHubLabelClient,
-  RepoLabel,
-  RepoSummary,
-  UpdateLabelParams,
-} from '../src/sync-org-labels.ts';
-import { makeMemoryBuffer } from '../test-helpers/memory-stream.ts';
+import type { RepoLabel, RepoSummary } from '../src/sync-org-labels.ts';
 
-class MockGitHubClient implements GitHubLabelClient {
-  repos: RepoSummary[];
-  labelsByRepo: Map<string, RepoLabel[]>;
-  created: CreateLabelParams[] = [];
-  updated: UpdateLabelParams[] = [];
-  listedRepos: string[] = [];
-  listRepoLabelsHook?: (owner: string, repo: string) => void;
-  createLabelHook?: (params: CreateLabelParams) => void;
-  updateLabelHook?: (params: UpdateLabelParams) => void;
+function makeStream() {
+  let text = '';
+  return { stream: { write: (chunk: string) => { text += chunk; } }, text: () => text };
+}
 
-  constructor(repos: RepoSummary[], labelsByRepo: Record<string, RepoLabel[]>) {
-    this.repos = repos;
-    this.labelsByRepo = new Map(Object.entries(labelsByRepo));
-  }
+interface RecordedRequest {
+  method: string;
+  url: string;
+  body: unknown;
+}
 
-  async listOrgRepos(_org: string): Promise<RepoSummary[]> {
-    return this.repos;
-  }
+function makeMockOctokit(options: {
+  repoPages: RepoSummary[][];
+  labelsByRepo?: Record<string, RepoLabel[]>;
+  onPost?: (url: string, body: unknown) => Response | void;
+}): { octokit: Octokit; requests: RecordedRequest[] } {
+  const requests: RecordedRequest[] = [];
+  const labelsByRepo = options.labelsByRepo ?? {};
 
-  async listRepoLabels(owner: string, repo: string): Promise<RepoLabel[]> {
-    this.listedRepos.push(repo);
-    this.listRepoLabelsHook?.(owner, repo);
-    return this.labelsByRepo.get(repo) ?? [];
-  }
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    requests.push({ method, url, body });
 
-  async createLabel(params: CreateLabelParams): Promise<void> {
-    this.createLabelHook?.(params);
-    this.created.push(params);
-  }
+    const parsed = new URL(url);
+    if (method === 'GET' && /^\/orgs\/[^/]+\/repos$/.test(parsed.pathname)) {
+      const pageNum = Number(parsed.searchParams.get('page') ?? '1');
+      const page = options.repoPages[pageNum - 1] ?? [];
+      const headers: Record<string, string> = {};
+      if (pageNum < options.repoPages.length) {
+        const nextUrl = new URL(url);
+        nextUrl.searchParams.set('page', String(pageNum + 1));
+        headers.link = `<${nextUrl.toString()}>; rel="next"`;
+      }
+      return Response.json(page, { headers });
+    }
 
-  async updateLabel(params: UpdateLabelParams): Promise<void> {
-    this.updateLabelHook?.(params);
-    this.updated.push(params);
-  }
+    const labelsMatch = /^\/repos\/[^/]+\/([^/]+)\/labels$/.exec(parsed.pathname);
+    if (method === 'GET' && labelsMatch) {
+      return Response.json(labelsByRepo[labelsMatch[1]!] ?? []);
+    }
+
+    if (method === 'POST' && labelsMatch) {
+      const override = options.onPost?.(url, body);
+      return override ?? Response.json(body, { status: 201 });
+    }
+
+    if (method === 'PATCH' && /^\/repos\/[^/]+\/[^/]+\/labels\/.+$/.test(parsed.pathname)) {
+      return Response.json({ name: body?.new_name ?? 'updated' });
+    }
+
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  };
+
+  return {
+    octokit: new Octokit({ auth: 'test-token', request: { fetch: mockFetch } }),
+    requests,
+  };
 }
 
 describe('normalizeLabelSpec & parseLabelSpecs', () => {
@@ -65,117 +83,54 @@ describe('normalizeLabelSpec & parseLabelSpecs', () => {
     assert.throws(() => normalizeLabelSpec({ name: 'bug', color: 'zzzzzz' }), /Invalid hex color/);
   });
 
-  it('parses label specs, normalizes null descriptions, deduplicates, and rejects conflicts and control chars', () => {
+  it('parses label specs, normalizes null descriptions, deduplicates, and rejects conflicts', () => {
     const parsed = parseLabelSpecs([
       { name: ' bug ', color: '#D73A4A', description: null },
       { name: 'bug', color: 'd73a4a', description: '' },
     ]);
     assert.deepEqual(parsed, [{ name: 'bug', color: 'd73a4a', description: '' }]);
 
-    assert.throws(() => parseLabelSpecs([]), /empty/);
-    assert.throws(() => parseLabelSpecs({}), /array/);
-    assert.throws(
-      () => parseLabelSpecs([{ name: 'bug\n', color: 'd73a4a', description: 'a' }]),
-      /empty|control/,
-    );
-    assert.throws(
-      () => parseLabelSpecs([{ name: 'bug\u009b', color: 'd73a4a', description: 'a' }]),
-      /control characters/,
-    );
-    assert.throws(
-      () => parseLabelSpecs([{ name: 'bug', color: 'd73a4a', description: 'bad\x1b[31m' }]),
-      /control characters/,
-    );
-    assert.throws(
-      () =>
-        parseLabelSpecs([
+    const badCases: Array<[unknown, RegExp]> = [
+      [[], /empty/],
+      [{}, /array/],
+      [
+        [
           { name: 'bug', color: 'd73a4a', description: 'a' },
           { name: 'bug', color: '000000', description: 'a' },
-        ]),
-      /Conflicting definitions/,
-    );
+        ],
+        /Conflicting definitions/,
+      ],
+    ];
+    for (const [input, pattern] of badCases) {
+      assert.throws(() => parseLabelSpecs(input), pattern);
+    }
   });
 
   it('strips extra metadata properties and defaults omitted descriptions to empty string', () => {
     const parsed = parseLabelSpecs([
       {
-        name: 'i18n-tracker',
-        groupname: 'Internationalization',
-        longdesc: 'The Internationalization (i18n) Group may add this label...',
-        description:
-          'Group bringing to attention of Internationalization, or tracked by i18n but not needing response.',
+        name: 'tracker',
+        description: 'Tracked item',
         color: 'F9C9FF',
-        symbol: '🌐',
-        repo: 'w3c/i18n-activity',
-        'repo-request': 'w3c/i18n-request',
-        group: 'wg/i18n-core',
-        excludeGroups: [32113, 72665],
-      },
-      {
-        name: 'tag-tracker',
-        groupname: 'TAG',
-        longdesc: 'The Technical Architecture Group (TAG) may add this label...',
-        description:
-          'Group bringing to attention of the TAG, or tracked by the TAG but not needing response.',
-        color: '7fff00',
-        symbol: '🗼',
-        repo: 'w3ctag/tracking-issues',
-        'repo-request': 'w3ctag/design-reviews',
-        group: 'other/tag',
-        excludeGroups: [34270],
+        extraField: 'ignored',
+        oldnames: ['legacy'],
       },
       {
         name: 'editorial',
-        longdesc:
-          'The reported issue can be addressed with an editorial change. This tag could be combined with others (except <code>substantive</code>).',
         color: 'f4f995',
-      },
-      {
-        name: 'Closed Rejected as Invalid',
-        oldnames: ['invalid'],
-        description: 'This issue or pull request was declared out of scope.',
-        color: 'f9d0c4',
+        longdesc: 'Ignored long description',
       },
     ]);
 
     assert.deepEqual(parsed, [
-      {
-        name: 'i18n-tracker',
-        color: 'f9c9ff',
-        description:
-          'Group bringing to attention of Internationalization, or tracked by i18n but not needing response.',
-      },
-      {
-        name: 'tag-tracker',
-        color: '7fff00',
-        description:
-          'Group bringing to attention of the TAG, or tracked by the TAG but not needing response.',
-      },
-      {
-        name: 'editorial',
-        color: 'f4f995',
-        description: '',
-      },
-      {
-        name: 'Closed Rejected as Invalid',
-        color: 'f9d0c4',
-        description: 'This issue or pull request was declared out of scope.',
-      },
+      { name: 'tracker', color: 'f9c9ff', description: 'Tracked item' },
+      { name: 'editorial', color: 'f4f995', description: '' },
     ]);
   });
 
   it("rejects label names over 50 chars and descriptions over GitHub's 100-char limit", () => {
     assert.throws(
-      () =>
-        parseLabelSpecs([
-          {
-            name: 'Closed Rejected as Wontfix',
-            oldnames: ['wontfix'],
-            description:
-              "This issue won't get addressed. Best is to combine this one with others, such as <code>invalid</code>.",
-            color: 'f9d0c4',
-          },
-        ]),
+      () => parseLabelSpecs([{ name: 'wontfix', color: 'f9d0c4', description: 'x'.repeat(101) }]),
       /100-character limit/,
     );
     assert.throws(
@@ -189,33 +144,16 @@ describe('input validators & readGitHubToken', () => {
   it('validates org names and rejects traversal or slash characters', () => {
     assert.equal(validateOrgName(' w3ctag '), 'w3ctag');
     assert.equal(validateOrgName('a'), 'a');
-    assert.throws(() => validateOrgName('..'), /Invalid GitHub organization name/);
-    assert.throws(() => validateOrgName('.'), /Invalid GitHub organization name/);
-    assert.throws(() => validateOrgName('foo/bar'), /Invalid GitHub organization name/);
-    assert.throws(() => validateOrgName('-leading'), /Invalid GitHub organization name/);
-    assert.throws(() => validateOrgName('trailing-'), /Invalid GitHub organization name/);
-    assert.throws(() => validateOrgName('double--hyphen'), /Invalid GitHub organization name/);
+    for (const badOrg of ['..', '.', 'foo/bar', '-leading', 'trailing-', 'double--hyphen']) {
+      assert.throws(() => validateOrgName(badOrg), /Invalid GitHub organization name/);
+    }
   });
 
   it('validates repo names and rejects traversal or slash characters', () => {
     assert.equal(validateRepoName(' .github '), '.github');
-    assert.throws(() => validateRepoName('.'), /Invalid GitHub repository name/);
-    assert.throws(() => validateRepoName('..'), /Invalid GitHub repository name/);
-    assert.throws(() => validateRepoName('...'), /Invalid GitHub repository name/);
-    assert.throws(() => validateRepoName('a/b'), /Invalid GitHub repository name/);
-  });
-
-  it('validates API base URLs, requiring https:// with no credentials, query, or hash, and strips trailing /', () => {
-    assert.equal(
-      validateApiBaseUrl('https://github.example.com/api/v3///'),
-      'https://github.example.com/api/v3',
-    );
-    assert.throws(() => validateApiBaseUrl('not-a-url'), /Invalid API base URL/);
-    assert.throws(() => validateApiBaseUrl('http://github.example.com/api/v3'), /only https:\/\//);
-    assert.throws(() => validateApiBaseUrl('file:///etc/passwd'), /only https:\/\//);
-    assert.throws(() => validateApiBaseUrl('https://user:pass@github.example.com/api/v3'), /credentials/);
-    assert.throws(() => validateApiBaseUrl('https://github.example.com/api/v3?x=1'), /query strings/);
-    assert.throws(() => validateApiBaseUrl('https://github.example.com/api/v3#frag'), /fragments/);
+    for (const badRepo of ['.', '..', '...', 'a/b']) {
+      assert.throws(() => validateRepoName(badRepo), /Invalid GitHub repository name/);
+    }
   });
 
   it('prefers GH_TOKEN over GITHUB_TOKEN and rejects missing or malformed tokens without leaking secrets', () => {
@@ -238,77 +176,21 @@ describe('input validators & readGitHubToken', () => {
 });
 
 describe('selectTargetRepos', () => {
-  const repoWithoutIssues = {
-    name: 'repo-c-no-issues',
-    archived: false,
-    disabled: false,
-    fork: false,
-    has_issues: false,
-  };
-  const sampleRepos: RepoSummary[] = [
-    { name: 'repo-b', archived: false, disabled: false, fork: false },
-    { name: 'repo-archived', archived: true, disabled: false, fork: false },
-    { name: 'repo-disabled', archived: false, disabled: true, fork: false },
-    { name: 'repo-fork', archived: false, disabled: false, fork: true },
-    { name: 'repo-a', archived: false, disabled: false, fork: false },
-    repoWithoutIssues,
-  ];
-
-  it('skips archived, disabled, and fork repos by default (keeping repos with Issues disabled) and sorts targets', () => {
-    const result = selectTargetRepos(sampleRepos, { org: 'w3ctag' });
+  it('skips archived, disabled, and fork repos, sorts targets, and rejects unsafe repo names', () => {
+    const sampleRepos: RepoSummary[] = [
+      { name: 'repo-b' },
+      { name: 'repo-archived', archived: true },
+      { name: 'repo-disabled', disabled: true },
+      { name: 'repo-fork', fork: true },
+      { name: 'repo-a' },
+    ];
+    const result = selectTargetRepos(sampleRepos);
     assert.deepEqual(
       result.targets.map((r) => r.name),
-      ['repo-a', 'repo-b', 'repo-c-no-issues'],
+      ['repo-a', 'repo-b'],
     );
-    assert.deepEqual(result.skipped, [
-      { name: 'repo-archived', reason: 'archived' },
-      { name: 'repo-disabled', reason: 'disabled' },
-      { name: 'repo-fork', reason: 'fork' },
-    ]);
-  });
-
-  it('includes forks with includeForks and respects repos / excludeRepos filters', () => {
-    const warnings: string[] = [];
-    const withForks = selectTargetRepos(sampleRepos, {
-      org: 'w3ctag',
-      includeForks: true,
-      repos: ['w3ctag/repo-fork', 'repo-a', 'repo-b'],
-      excludeRepos: ['w3ctag/repo-b'],
-      warn: (msg) => warnings.push(msg),
-    });
-    assert.deepEqual(
-      withForks.targets.map((r) => r.name),
-      ['repo-a', 'repo-fork'],
-    );
-    assert.deepEqual(warnings, []);
-  });
-
-  it('warns when an explicitly requested repo is archived, disabled, or a skipped fork', () => {
-    const warnings: string[] = [];
-    const result = selectTargetRepos(sampleRepos, {
-      org: 'w3ctag',
-      repos: ['repo-archived', 'repo-fork'],
-      warn: (msg) => warnings.push(msg),
-    });
-    assert.deepEqual(result.targets, []);
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0] ?? '', /archived/);
-    assert.match(warnings[1] ?? '', /fork/);
-  });
-
-  it('fails fast on unknown repos, different orgs, or unsafe repo names from API responses', () => {
-    assert.throws(
-      () => selectTargetRepos(sampleRepos, { org: 'w3ctag', repos: ['nonexistent'] }),
-      /not found in organization/,
-    );
-    assert.throws(
-      () => selectTargetRepos(sampleRepos, { org: 'w3ctag', repos: ['other-org/repo-a'] }),
-      /does not match organization/,
-    );
-    assert.throws(
-      () => selectTargetRepos([{ name: '../evil' }], { org: 'w3ctag' }),
-      /Invalid GitHub repository name/,
-    );
+    assert.equal(result.skippedCount, 3);
+    assert.throws(() => selectTargetRepos([{ name: '../evil' }]), /Invalid GitHub repository name/);
   });
 });
 
@@ -329,16 +211,14 @@ describe('planRepoLabelChanges', () => {
       { name: 'custom-repo-only', color: 'cccccc', description: 'Keep untouched' },
     ];
 
-    const changes = planRepoLabelChanges(desired, existing);
-    assert.deepEqual(changes, [
+    assert.deepEqual(planRepoLabelChanges(desired, existing), [
       {
         action: 'update',
-        currentName: 'Bug',
-        newName: 'bug',
+        name: 'Bug',
+        new_name: 'bug',
         color: 'd73a4a',
         description: "Something isn't working",
-        existingColor: 'd73a4a',
-        existingDescription: "Something isn't working",
+        diff: 'name: "Bug" -> "bug"',
       },
       {
         action: 'create',
@@ -348,31 +228,31 @@ describe('planRepoLabelChanges', () => {
       },
       {
         action: 'update',
-        currentName: 'Needs-Review',
-        newName: 'needs-review',
+        name: 'Needs-Review',
+        new_name: 'needs-review',
         color: '1d76db',
         description: 'Repo review notes',
-        existingColor: 'ff0000',
-        existingDescription: 'Repo review notes',
+        diff: 'name: "Needs-Review" -> "needs-review", color: #ff0000 -> #1d76db',
       },
     ]);
   });
 
-  it('omits newName when casing already matches', () => {
-    const changes = planRepoLabelChanges(
-      [{ name: 'bug', color: 'd73a4a', description: 'Updated description' }],
-      [{ name: 'bug', color: 'd73a4a', description: null }],
+  it('omits new_name when casing already matches', () => {
+    assert.deepEqual(
+      planRepoLabelChanges(
+        [{ name: 'bug', color: 'd73a4a', description: 'Updated description' }],
+        [{ name: 'bug', color: 'd73a4a', description: null }],
+      ),
+      [
+        {
+          action: 'update',
+          name: 'bug',
+          color: 'd73a4a',
+          description: 'Updated description',
+          diff: 'description: "" -> "Updated description"',
+        },
+      ],
     );
-    assert.deepEqual(changes, [
-      {
-        action: 'update',
-        currentName: 'bug',
-        color: 'd73a4a',
-        description: 'Updated description',
-        existingColor: 'd73a4a',
-        existingDescription: '',
-      },
-    ]);
   });
 });
 
@@ -382,225 +262,168 @@ describe('syncOrgLabels', () => {
     { name: 'triage', color: '006b75', description: '' },
   ];
 
-  it('runs in dry-run mode by default without mutating GitHub', async () => {
-    const client = new MockGitHubClient(
-      [
-        { name: 'alpha', archived: false, disabled: false, fork: false },
-        { name: 'beta', archived: false, disabled: false, fork: false },
+  it('runs in dry-run mode by default without mutating GitHub and paginates org repos', async () => {
+    const { octokit, requests } = makeMockOctokit({
+      repoPages: [
+        [{ name: 'alpha' }],
+        [{ name: 'beta' }, { name: 'archived-repo', archived: true }],
       ],
-      {
-        alpha: [{ name: 'bug', color: 'd73a4a', description: 'Broken' }, { name: 'triage', color: '006b75', description: 'Keep me' }],
+      labelsByRepo: {
+        alpha: [
+          { name: 'bug', color: 'd73a4a', description: 'Broken' },
+          { name: 'triage', color: '006b75', description: 'Keep me' },
+        ],
         beta: [{ name: 'Bug', color: '111111', description: 'Old' }],
       },
-    );
+    });
 
     const logs: string[] = [];
-    const summary = await syncOrgLabels({
+    await syncOrgLabels({
       org: 'w3ctag',
       labels: desiredLabels,
-      client,
+      octokit,
       log: (line) => logs.push(line),
     });
 
-    assert.equal(summary.applied, false);
-    assert.equal(summary.reposTargeted, 2);
-    assert.equal(summary.reposWithChanges, 1);
-    assert.equal(summary.reposInSync, 1);
-    assert.equal(summary.labelCreates, 1);
-    assert.equal(summary.labelUpdates, 1);
-    assert.equal(client.created.length, 0);
-    assert.equal(client.updated.length, 0);
-    assert.match(logs.join('\n'), /\[DRY RUN\]/);
-    assert.match(logs.join('\n'), /--apply/);
+    assert.equal(requests.filter((r) => r.method === 'POST' || r.method === 'PATCH').length, 0);
+    const output = logs.join('\n');
+    assert.match(output, /\[DRY RUN\] Syncing 2 default label\(s\) across 2 repository\(ies\) in w3ctag \(1 skipped\)/);
+    assert.match(output, /1 create\(s\) and 1 update\(s\) across 1 of 2 repository\(ies\) \(1 already in sync, 1 skipped\)\. Re-run with --apply/);
   });
 
-  it('applies creates and updates when apply=true', async () => {
-    const client = new MockGitHubClient(
-      [{ name: 'beta', archived: false, disabled: false, fork: false }],
-      {
-        beta: [{ name: 'Bug', color: '111111', description: 'Old' }],
+  it('applies creates and updates with percent-encoded special label names when apply=true', async () => {
+    const { octokit, requests } = makeMockOctokit({
+      repoPages: [[{ name: 'beta' }]],
+      labelsByRepo: {
+        beta: [
+          { name: 'agenda+', color: '111111', description: 'Old' },
+          { name: 'Meeting: Atlantic', color: '111111', description: 'Old' },
+          { name: 'area/frontend', color: '111111', description: 'Old' },
+        ],
       },
-    );
+    });
 
-    const summary = await syncOrgLabels({
+    await syncOrgLabels({
       org: 'w3ctag',
-      labels: desiredLabels,
-      client,
+      labels: [
+        { name: 'agenda+', color: 'fba711', description: 'Add to agenda' },
+        { name: 'Meeting: Atlantic', color: 'c2e0c6', description: 'Atlantic meeting' },
+        { name: 'Area/Frontend', color: '1d76db', description: 'Frontend work' },
+        { name: 'triage', color: '006b75', description: '' },
+      ],
+      octokit,
       apply: true,
     });
 
-    assert.equal(summary.applied, true);
-    assert.deepEqual(client.updated, [
-      {
-        owner: 'w3ctag',
-        repo: 'beta',
-        name: 'Bug',
-        new_name: 'bug',
-        color: 'd73a4a',
-        description: 'Broken',
-      },
-    ]);
-    assert.deepEqual(client.created, [
-      {
-        owner: 'w3ctag',
-        repo: 'beta',
-        name: 'triage',
-        color: '006b75',
-        description: '',
-      },
-    ]);
-  });
-
-  it('rejects control characters in remote repo labels eagerly', async () => {
-    for (const badLabel of [
-      { name: 'bug\x1b[31m', color: '111111', description: 'Old' },
-      { name: 'bug', color: '111111\x1b[31m', description: 'Old' },
-      { name: 'bug', color: '111111', description: 'Evil\u009b2Jdesc' },
-    ]) {
-      const client = new MockGitHubClient(
-        [{ name: 'beta', archived: false, disabled: false, fork: false }],
-        { beta: [badLabel] },
-      );
-
-      await assert.rejects(
-        () =>
-          syncOrgLabels({
-            org: 'w3ctag',
-            labels: [{ name: 'bug', color: 'd73a4a', description: 'Broken' }],
-            client,
-          }),
-        /control characters/,
-      );
-    }
+    assert.deepEqual(
+      requests.filter((r) => r.method === 'POST'),
+      [
+        {
+          method: 'POST',
+          url: 'https://api.github.com/repos/w3ctag/beta/labels',
+          body: { name: 'triage', color: '006b75', description: '' },
+        },
+      ],
+    );
+    assert.deepEqual(
+      requests.filter((r) => r.method === 'PATCH').map((r) => ({ url: r.url, body: r.body })),
+      [
+        {
+          url: 'https://api.github.com/repos/w3ctag/beta/labels/agenda%2B',
+          body: { color: 'fba711', description: 'Add to agenda' },
+        },
+        {
+          url: 'https://api.github.com/repos/w3ctag/beta/labels/Meeting%3A%20Atlantic',
+          body: { color: 'c2e0c6', description: 'Atlantic meeting' },
+        },
+        {
+          url: 'https://api.github.com/repos/w3ctag/beta/labels/area%2Ffrontend',
+          body: { new_name: 'Area/Frontend', color: '1d76db', description: 'Frontend work' },
+        },
+      ],
+    );
   });
 
   it('fails fast on the first repository API error with repo context', async () => {
-    const client = new MockGitHubClient(
-      [
-        { name: 'alpha', archived: false, disabled: false, fork: false },
-        { name: 'beta', archived: false, disabled: false, fork: false },
-      ],
-      {
-        alpha: [],
-        beta: [],
+    const { octokit, requests } = makeMockOctokit({
+      repoPages: [[{ name: 'alpha' }, { name: 'beta' }]],
+      labelsByRepo: { alpha: [], beta: [] },
+      onPost: (url) => {
+        if (url.includes('/alpha/')) {
+          return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+        }
       },
-    );
-    client.createLabelHook = (params) => {
-      if (params.repo === 'alpha') {
-        throw new Error('403 Resource not accessible by integration');
-      }
-    };
+    });
 
     await assert.rejects(
-      () =>
-        syncOrgLabels({
-          org: 'w3ctag',
-          labels: desiredLabels,
-          client,
-          apply: true,
-        }),
-      /Failed on w3ctag\/alpha: 403 Resource not accessible/,
+      () => syncOrgLabels({ org: 'w3ctag', labels: desiredLabels, octokit, apply: true }),
+      /Failed on w3ctag\/alpha: Resource not accessible/,
     );
-    assert.deepEqual(client.listedRepos, ['alpha']);
+    assert.equal(requests.some((r) => r.url.includes('/beta/')), false);
   });
 });
 
 describe('runSyncCli', () => {
-  it('reads labels JSON from --labels <file> and passes GH_TOKEN, validated --api-url, and --apply', async () => {
+  it('reads labels JSON from --labels <file> and passes GH_TOKEN and --apply', async () => {
     const labelsJson = JSON.stringify([
       { name: 'bug', color: '#D73A4A', description: 'Something broke' },
     ]);
-    const stdout = makeMemoryBuffer();
-    const stderr = makeMemoryBuffer();
-    const mockClient = new MockGitHubClient(
-      [{ name: 'spec', archived: false, disabled: false, fork: false }],
-      { spec: [] },
-    );
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const { octokit, requests } = makeMockOctokit({
+      repoPages: [[{ name: 'spec' }]],
+      labelsByRepo: { spec: [] },
+    });
     let receivedToken = '';
-    let receivedApiUrl: string | undefined;
 
-    const code = await runSyncCli(
-      [
-        '--org',
-        'w3ctag',
-        '--labels',
-        'labels.json',
-        '--api-url',
-        'https://github.example.com/api/v3/',
-        '--apply',
-      ],
-      {
-        stdout: stdout.stream,
-        stderr: stderr.stream,
-        env: { GH_TOKEN: 'secret-token' },
-        readFile: async (path) => {
-          assert.equal(path, 'labels.json');
-          return labelsJson;
-        },
-        createClient: async (token, apiUrl) => {
-          receivedToken = token;
-          receivedApiUrl = apiUrl;
-          return mockClient;
-        },
+    const code = await runSyncCli(['--org', 'w3ctag', '--labels', 'labels.json', '--apply'], {
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      env: { GH_TOKEN: 'secret-token' },
+      readFile: async (path) => {
+        assert.equal(path, 'labels.json');
+        return labelsJson;
       },
-    );
+      createOctokit: (token) => {
+        receivedToken = token;
+        return octokit;
+      },
+    });
 
     assert.equal(code, 0);
     assert.equal(stderr.text(), '');
     assert.equal(receivedToken, 'secret-token');
-    assert.equal(receivedApiUrl, 'https://github.example.com/api/v3');
     assert.match(stdout.text(), /\+ create "bug"/);
-    assert.deepEqual(mockClient.created, [
-      {
-        owner: 'w3ctag',
-        repo: 'spec',
-        name: 'bug',
-        color: 'd73a4a',
-        description: 'Something broke',
-      },
-    ]);
+    assert.deepEqual(
+      requests.filter((r) => r.method === 'POST'),
+      [
+        {
+          method: 'POST',
+          url: 'https://api.github.com/repos/w3ctag/spec/labels',
+          body: { name: 'bug', color: 'd73a4a', description: 'Something broke' },
+        },
+      ],
+    );
   });
 
-  it('rejects invalid CLI inputs, missing --labels, and conflicting --apply/--dry-run', async () => {
-    const stdout = makeMemoryBuffer();
-    const stderrArgCtrl = makeMemoryBuffer();
-    const codeArgCtrl = await runSyncCli(['--org', 'w3ctag\x1b[31m', '--labels', 'labels.json'], {
-      stdout: stdout.stream,
-      stderr: stderrArgCtrl.stream,
-      env: { GH_TOKEN: 'secret-token' },
-    });
-    assert.equal(codeArgCtrl, 1);
-    assert.match(stderrArgCtrl.text(), /control characters/);
+  it('rejects invalid CLI inputs and missing --labels', async () => {
+    const cases: Array<{ argv: string[]; readFile?: () => Promise<string>; pattern: RegExp }> = [
+      { argv: ['--org', '../evil', '--labels', 'labels.json'], pattern: /Invalid GitHub organization name/ },
+      { argv: ['--org', 'w3ctag'], pattern: /Missing required -l\/--labels/ },
+      { argv: ['--org', 'w3ctag', '--labels', 'labels.json', 'extra'], pattern: /Unexpected positional/ },
+    ];
 
-    const stderrFileCtrl = makeMemoryBuffer();
-    const codeFileCtrl = await runSyncCli(['--org', 'w3ctag', '--labels', 'labels.json'], {
-      stdout: stdout.stream,
-      stderr: stderrFileCtrl.stream,
-      env: { GH_TOKEN: 'secret-token' },
-      readFile: async () => '[{"name":"bug","color":"d73a4a"}]\u009b',
-    });
-    assert.equal(codeFileCtrl, 1);
-    assert.match(stderrFileCtrl.text(), /control characters/);
-
-    const stderrMissingLabels = makeMemoryBuffer();
-    const codeMissingLabels = await runSyncCli(['--org', 'w3ctag'], {
-      stdout: stdout.stream,
-      stderr: stderrMissingLabels.stream,
-      env: { GH_TOKEN: 'secret-token' },
-    });
-    assert.equal(codeMissingLabels, 1);
-    assert.match(stderrMissingLabels.text(), /Missing required -l\/--labels/);
-
-    const stderrConflict = makeMemoryBuffer();
-    const codeConflict = await runSyncCli(
-      ['--org', 'w3ctag', '--labels', 'labels.json', '--apply', '--dry-run'],
-      {
+    for (const { argv, readFile, pattern } of cases) {
+      const stdout = makeStream();
+      const stderr = makeStream();
+      const code = await runSyncCli(argv, {
         stdout: stdout.stream,
-        stderr: stderrConflict.stream,
+        stderr: stderr.stream,
         env: { GH_TOKEN: 'secret-token' },
-      },
-    );
-    assert.equal(codeConflict, 1);
-    assert.match(stderrConflict.text(), /Cannot specify both --apply and --dry-run/);
+        readFile,
+      });
+      assert.equal(code, 1);
+      assert.match(stderr.text(), pattern);
+    }
   });
 });

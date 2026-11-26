@@ -1,15 +1,10 @@
 import * as z from 'zod';
-import { containsControlChars } from './cli-utils.ts';
 
 // Unknown properties from external label JSON files are intentionally stripped
 // by z.object().
 export const LabelSpecSchema = z.object({
   name: z
     .string()
-    .refine((val) => !containsControlChars(val), {
-      error: 'Label name contains control characters',
-      abort: true,
-    })
     .trim()
     .min(1, { error: 'Label name must not be empty' })
     // GitHub's REST API reference does not document a maximum label name length,
@@ -21,10 +16,6 @@ export const LabelSpecSchema = z.object({
     }),
   color: z
     .string()
-    .refine((val) => !containsControlChars(val), {
-      error: 'Label color contains control characters',
-      abort: true,
-    })
     .trim()
     .regex(/^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, {
       error: (iss) =>
@@ -36,10 +27,6 @@ export const LabelSpecSchema = z.object({
     }),
   description: z
     .string()
-    .refine((val) => !containsControlChars(val), {
-      error: 'Label description contains control characters',
-      abort: true,
-    })
     // GitHub's REST API caps label descriptions at 100 characters:
     // https://docs.github.com/en/rest/issues/labels#create-a-label
     .max(100, {
@@ -55,23 +42,18 @@ export const LabelSpecSchema = z.object({
  * or provided as JSON input.
  */
 export type LabelSpec = z.output<typeof LabelSpecSchema>;
-export type RawLabelSpecInput = z.input<typeof LabelSpecSchema>;
 
-function parseLabelObject(raw: unknown, context?: string): LabelSpec {
+/**
+ * Normalizes and validates a single label definition, rejecting empty names,
+ * invalid hex colors, and values exceeding GitHub's length limits.
+ */
+export function normalizeLabelSpec(raw: unknown, context?: string): LabelSpec {
   const parsed = LabelSpecSchema.safeParse(raw);
   if (!parsed.success) {
     const detail = z.prettifyError(parsed.error);
     throw new Error(context ? `Invalid ${context}:\n${detail}` : detail);
   }
   return parsed.data;
-}
-
-/**
- * Normalizes and validates a single label definition, rejecting empty names,
- * invalid hex colors, and control characters in names or descriptions.
- */
-export function normalizeLabelSpec(raw: RawLabelSpecInput, context?: string): LabelSpec {
-  return parseLabelObject(raw, context);
 }
 
 /**
@@ -120,7 +102,7 @@ export function parseLabelSpecs(data: unknown): LabelSpec[] {
   const labelsByLowerName = new Map<string, LabelSpec>();
   for (const [index, entry] of data.entries()) {
     const location = `label entry at index ${index}`;
-    const spec = parseLabelObject(entry, location);
+    const spec = normalizeLabelSpec(entry, location);
     addUniqueLabelSpec(labelsByLowerName, spec, location);
   }
 
