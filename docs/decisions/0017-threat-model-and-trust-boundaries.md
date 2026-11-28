@@ -10,7 +10,7 @@ Security checks need a clear threat model so the codebase defends real trust bou
 ### Inputs and Trust Levels
 
 - **CLI `argv` and local file paths** — Controlled by the local operator at the same OS privilege level; trusted.
-- **`GH_TOKEN` / `GITHUB_TOKEN` environment variables** — Controlled by the local operator or CI secret store; trusted but sensitive (must not leak in error messages or inject invalid HTTP header characters).
+- **`GITHUB_TOKEN` environment variable** — Controlled by the local operator or CI secret store; trusted but sensitive (must not leak in error messages or inject invalid HTTP header characters).
 - **Saved GitHub settings HTML and local labels JSON** — Produced by the GitHub web UI / org owners or edited locally by the operator; semi-trusted input to an org-wide write tool.
 - **GitHub REST API org repository list (`GET /orgs/{org}/repos`)** — Authenticated over HTTPS to `https://api.github.com`; semi-trusted, with repo names constrained by GitHub's identifier rules.
 - **GitHub REST API repository labels (`GET /repos/{owner}/{repo}/labels`)** — **Least trusted remote data**: any collaborator with triage/write access on a single repository can create or edit labels in that repository, even though the tool runs with org-owner credentials.

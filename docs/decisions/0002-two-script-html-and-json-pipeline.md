@@ -6,7 +6,7 @@ Updated: 2026-11-25
 ## Context
 
 GitHub lets organization owners configure default repository labels in web settings (`organizations/<org>/settings/repository-defaults`), but those defaults only apply to newly created repositories and are not exposed via GitHub's REST or GraphQL APIs.
-Reading that settings page requires an organization owner's browser session and may trigger web sudo/2FA prompts where API tokens (`GH_TOKEN` / `GITHUB_TOKEN`) cannot authenticate.
+Reading that settings page requires an organization owner's browser session and may trigger web sudo/2FA prompts where API tokens (`GITHUB_TOKEN`) cannot authenticate.
 
 ## Considered Options
 

@@ -31,7 +31,7 @@ If the organization has multiple pages of default labels (`?page=2`, etc.), save
 Parse the saved HTML page(s) to a JSON file, inspect or edit it if desired, and run a dry-run sync (or pass any compatible JSON array of `{ name, color, description? }` objects directly to `--labels` — unknown properties are ignored, and GitHub's 50-character label name limit and [100-character description API limit](https://docs.github.com/en/rest/issues/labels#create-a-label) are validated upfront):
 
 ```bash
-export GH_TOKEN="$(gh auth token)"
+export GITHUB_TOKEN="$(gh auth token)"
 
 node src/parse-default-labels.ts page1.html page2.html > labels.json
 node src/sync-org-labels.ts --org <org> --labels labels.json
@@ -47,7 +47,7 @@ node src/sync-org-labels.ts --org <org> --labels labels.json --apply
 
 ## Authentication & Reconciliation Rules
 
-- **Authentication**: Reads `GH_TOKEN` or `GITHUB_TOKEN` from the environment (`GH_TOKEN` takes precedence). It never shells out to `gh`.
+- **Authentication**: Reads `GITHUB_TOKEN` from the environment. It never shells out to `gh`.
 - **Targeted repositories**: Targets all non-archived, non-disabled, non-fork repositories (public, internal, and private, including repositories with Issues disabled since PRs use labels).
 - **Label matching & updates**:
   - Matches existing repository labels **case-insensitively**.

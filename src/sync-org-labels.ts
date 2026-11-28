@@ -98,16 +98,13 @@ export function validateRepoName(rawRepo: string, context?: string): string {
 }
 
 /**
- * Reads a GitHub API token synchronously from `GH_TOKEN` or `GITHUB_TOKEN`,
+ * Reads a GitHub API token synchronously from `GITHUB_TOKEN`,
  * rejecting missing tokens and tokens containing whitespace or control chars.
  */
 export function readGitHubToken(env: NodeJS.ProcessEnv = process.env): string {
-  const rawToken =
-    env.GH_TOKEN !== undefined && env.GH_TOKEN.length > 0 ? env.GH_TOKEN : env.GITHUB_TOKEN;
+  const rawToken = env.GITHUB_TOKEN;
   if (!rawToken || rawToken.trim().length === 0) {
-    throw new Error(
-      'Missing GitHub authentication token: set GH_TOKEN or GITHUB_TOKEN in the environment',
-    );
+    throw new Error('Missing GitHub authentication token: set GITHUB_TOKEN in the environment');
   }
   if (TOKEN_DISALLOWED_CHARS.test(rawToken)) {
     throw new Error(
@@ -296,7 +293,7 @@ const HELP_TEXT = `Usage: sync-org-labels --org <org> --labels <file> [options]
 Ensure all default labels from JSON input exist with matching casing, color,
 and description across a GitHub organization's repositories.
 
-Authenticates strictly via GH_TOKEN or GITHUB_TOKEN environment variables.
+Authenticates strictly via the GITHUB_TOKEN environment variable.
 
 Options:
       --org <org>      Target GitHub organization (required)

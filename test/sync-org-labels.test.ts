@@ -156,15 +156,14 @@ describe('input validators & readGitHubToken', () => {
     }
   });
 
-  it('prefers GH_TOKEN over GITHUB_TOKEN and rejects missing or malformed tokens without leaking secrets', () => {
-    assert.equal(readGitHubToken({ GH_TOKEN: 'gh-tok', GITHUB_TOKEN: 'github-tok' }), 'gh-tok');
+  it('reads GITHUB_TOKEN and rejects missing or malformed tokens without leaking secrets', () => {
     assert.equal(readGitHubToken({ GITHUB_TOKEN: 'github-tok' }), 'github-tok');
-    assert.throws(() => readGitHubToken({}), /GH_TOKEN or GITHUB_TOKEN/);
-    assert.throws(() => readGitHubToken({ GH_TOKEN: '   ' }), /GH_TOKEN or GITHUB_TOKEN/);
+    assert.throws(() => readGitHubToken({}), /GITHUB_TOKEN/);
+    assert.throws(() => readGitHubToken({ GITHUB_TOKEN: '   ' }), /GITHUB_TOKEN/);
 
     for (const badToken of ['secret-token\n', 'secret token', 'secret\x1b[31m']) {
       assert.throws(
-        () => readGitHubToken({ GH_TOKEN: badToken }),
+        () => readGitHubToken({ GITHUB_TOKEN: badToken }),
         (err: Error) => {
           assert.match(err.message, /must not contain whitespace or control characters/);
           assert.equal(err.message.includes('secret'), false);
@@ -364,7 +363,7 @@ describe('syncOrgLabels', () => {
 });
 
 describe('runSyncCli', () => {
-  it('reads labels JSON from --labels <file> and passes GH_TOKEN and --apply', async () => {
+  it('reads labels JSON from --labels <file> and passes GITHUB_TOKEN and --apply', async () => {
     const labelsJson = JSON.stringify([
       { name: 'bug', color: '#D73A4A', description: 'Something broke' },
     ]);
@@ -379,7 +378,7 @@ describe('runSyncCli', () => {
     const code = await runSyncCli(['--org', 'w3ctag', '--labels', 'labels.json', '--apply'], {
       stdout: stdout.stream,
       stderr: stderr.stream,
-      env: { GH_TOKEN: 'secret-token' },
+      env: { GITHUB_TOKEN: 'secret-token' },
       readFile: async (path) => {
         assert.equal(path, 'labels.json');
         return labelsJson;
@@ -419,7 +418,7 @@ describe('runSyncCli', () => {
       const code = await runSyncCli(argv, {
         stdout: stdout.stream,
         stderr: stderr.stream,
-        env: { GH_TOKEN: 'secret-token' },
+        env: { GITHUB_TOKEN: 'secret-token' },
         readFile,
       });
       assert.equal(code, 1);
