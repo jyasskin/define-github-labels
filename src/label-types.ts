@@ -44,66 +44,38 @@ export const LabelSpecSchema = z.object({
 export type LabelSpec = z.output<typeof LabelSpecSchema>;
 
 /**
- * Normalizes and validates a single label definition, rejecting empty names,
- * invalid hex colors, and values exceeding GitHub's length limits.
- */
-export function normalizeLabelSpec(raw: unknown, context?: string): LabelSpec {
-  const parsed = LabelSpecSchema.safeParse(raw);
-  if (!parsed.success) {
-    const detail = z.prettifyError(parsed.error);
-    throw new Error(context ? `Invalid ${context}:\n${detail}` : detail);
-  }
-  return parsed.data;
-}
-
-/**
- * Inserts `spec` into `labelsByLowerName` keyed by lowercase name, ignoring
- * identical duplicates and throwing if a case-insensitive duplicate conflicts.
- */
-export function addUniqueLabelSpec(
-  labelsByLowerName: Map<string, LabelSpec>,
-  spec: LabelSpec,
-  sourceContext?: string,
-): void {
-  const key = spec.name.toLowerCase();
-  const existing = labelsByLowerName.get(key);
-  if (!existing) {
-    labelsByLowerName.set(key, spec);
-    return;
-  }
-
-  if (
-    existing.name === spec.name &&
-    existing.color === spec.color &&
-    existing.description === spec.description
-  ) {
-    return;
-  }
-
-  const context = sourceContext ? ` while processing ${sourceContext}` : '';
-  throw new Error(
-    `Conflicting definitions for label ${JSON.stringify(spec.name)}${context}: ` +
-      `existing=${JSON.stringify(existing)} vs new=${JSON.stringify(spec)}`,
-  );
-}
-
-/**
- * Parses and normalizes an unknown JSON value into a deduplicated non-empty
- * list of `LabelSpec` entries.
+ * Parses and normalizes an unknown JSON value (or raw label object array) into
+ * a deduplicated non-empty list of `LabelSpec` entries.
  */
 export function parseLabelSpecs(data: unknown): LabelSpec[] {
-  if (!Array.isArray(data)) {
-    throw new Error('Expected labels JSON to be an array of { name, color, description } objects');
-  }
-  if (data.length === 0) {
-    throw new Error('Labels JSON array is empty; refusing to proceed with 0 labels');
+  const parsed = z.array(LabelSpecSchema).min(1).safeParse(data);
+  if (!parsed.success) {
+    throw new Error(`Invalid labels:\n${z.prettifyError(parsed.error)}`);
   }
 
   const labelsByLowerName = new Map<string, LabelSpec>();
-  for (const [index, entry] of data.entries()) {
-    const location = `label entry at index ${index}`;
-    const spec = normalizeLabelSpec(entry, location);
-    addUniqueLabelSpec(labelsByLowerName, spec, location);
+  for (const [index, spec] of parsed.data.entries()) {
+    // JS has no built-in Unicode case-folding function, so use locale-independent
+    // `toLowerCase()` for case-insensitive Map keys.
+    const key = spec.name.toLowerCase();
+    const existing = labelsByLowerName.get(key);
+    if (!existing) {
+      labelsByLowerName.set(key, spec);
+      continue;
+    }
+
+    if (
+      existing.name === spec.name &&
+      existing.color === spec.color &&
+      existing.description === spec.description
+    ) {
+      continue;
+    }
+
+    throw new Error(
+      `Conflicting definitions for label ${JSON.stringify(spec.name)} at index ${index}: ` +
+        `existing=${JSON.stringify(existing)} vs new=${JSON.stringify(spec)}`,
+    );
   }
 
   return Array.from(labelsByLowerName.values());

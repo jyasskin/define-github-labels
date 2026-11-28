@@ -4,19 +4,13 @@ import { parseArgs } from 'node:util';
 import { load } from 'cheerio';
 import type { CheerioAPI } from 'cheerio';
 import { readTextFile, writeCliError } from './cli-utils.ts';
-import type { WritableTextStream } from './cli-utils.ts';
-import { addUniqueLabelSpec, normalizeLabelSpec } from './label-types.ts';
+import type { CliIO } from './cli-utils.ts';
+import { parseLabelSpecs } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
 
 export interface HtmlPageInput {
   source: string;
   html: string;
-}
-
-export interface ParseCliIO {
-  stdout: WritableTextStream;
-  stderr: WritableTextStream;
-  readFile?: (path: string) => Promise<string>;
 }
 
 function extractLabelsCount($: CheerioAPI, source: string): number | undefined {
@@ -45,7 +39,7 @@ function parseLabelEditForm(
   $: CheerioAPI,
   formEl: Parameters<CheerioAPI>[0],
   source: string,
-): LabelSpec {
+): { name: string; color: string; description: string } {
   const $form = $(formEl);
   const formId = $form.attr('id') ?? $form.attr('data-label-id') ?? '<unknown>';
 
@@ -64,14 +58,7 @@ function parseLabelEditForm(
   const rawColor = $colorInput.last().attr('value') ?? '';
   const rawDescription = $form.find('input[name="label[description]"]').last().attr('value') ?? '';
 
-  return normalizeLabelSpec(
-    {
-      name: rawName,
-      color: rawColor,
-      description: rawDescription,
-    },
-    `label form ${formId} in ${source}`,
-  );
+  return { name: rawName, color: rawColor, description: rawDescription };
 }
 
 /**
@@ -83,7 +70,7 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
     throw new Error('At least one HTML input page is required');
   }
 
-  const labelsByLowerName = new Map<string, LabelSpec>();
+  const rawLabels: Array<{ name: string; color: string; description: string }> = [];
   let expectedCount: number | undefined;
   let expectedCountSource: string | undefined;
   let looksLikeLogin = false;
@@ -108,26 +95,11 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
     }
 
     for (const formEl of $('form.js-update-label')) {
-      const spec = parseLabelEditForm($, formEl, page.source);
-      addUniqueLabelSpec(labelsByLowerName, spec, page.source);
+      rawLabels.push(parseLabelEditForm($, formEl, page.source));
     }
   }
 
-  const labels = Array.from(labelsByLowerName.values());
-
-  if (expectedCount !== undefined && labels.length !== expectedCount) {
-    if (labels.length < expectedCount) {
-      throw new Error(
-        `Parsed ${labels.length} unique default label(s), but page header (.js-labels-count) reports ${expectedCount}. ` +
-          'If the organization has multiple pages of default labels, save and pass all pages (e.g., ?page=1, ?page=2, ...).',
-      );
-    }
-    throw new Error(
-      `Parsed ${labels.length} unique default label(s), which exceeds the ${expectedCount} reported by .js-labels-count (${expectedCountSource})`,
-    );
-  }
-
-  if (labels.length === 0) {
+  if (rawLabels.length === 0) {
     if (expectedCount === 0) {
       throw new Error(
         `Page header (.js-labels-count) reports 0 default labels (${expectedCountSource}); refusing to continue with an empty label set`,
@@ -138,6 +110,20 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
       : '';
     throw new Error(
       `No default label edit forms (.js-update-label) found in input HTML${hint}`,
+    );
+  }
+
+  const labels = parseLabelSpecs(rawLabels);
+
+  if (expectedCount !== undefined && labels.length !== expectedCount) {
+    if (labels.length < expectedCount) {
+      throw new Error(
+        `Parsed ${labels.length} unique default label(s), but page header (.js-labels-count) reports ${expectedCount}. ` +
+          'If the organization has multiple pages of default labels, save and pass all pages (e.g., ?page=1, ?page=2, ...).',
+      );
+    }
+    throw new Error(
+      `Parsed ${labels.length} unique default label(s), which exceeds the ${expectedCount} reported by .js-labels-count (${expectedCountSource})`,
     );
   }
 
@@ -159,10 +145,11 @@ Options:
  */
 export async function runParseCli(
   argv: string[],
-  io: ParseCliIO = {
-    stdout: process.stdout,
-    stderr: process.stderr,
-  },
+  {
+    stdout = process.stdout,
+    stderr = process.stderr,
+    readFile,
+  }: Partial<CliIO> = {},
 ): Promise<number> {
   try {
     const { values, positionals } = parseArgs({
@@ -174,7 +161,7 @@ export async function runParseCli(
     });
 
     if (values.help) {
-      io.stdout.write(HELP_TEXT);
+      stdout.write(HELP_TEXT);
       return 0;
     }
 
@@ -185,17 +172,17 @@ export async function runParseCli(
     const pages: HtmlPageInput[] = [];
 
     for (const filePath of positionals) {
-      const html = await readTextFile(filePath, io.readFile);
+      const html = await readTextFile(filePath, readFile);
       pages.push({ source: filePath, html });
     }
 
     const labels = parseDefaultLabelsHtml(pages);
     const jsonOutput = `${JSON.stringify(labels, null, 2)}\n`;
 
-    io.stdout.write(jsonOutput);
+    stdout.write(jsonOutput);
     return 0;
   } catch (error: unknown) {
-    return writeCliError(io.stderr, error);
+    return writeCliError(stderr, error);
   }
 }
 

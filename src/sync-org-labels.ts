@@ -2,23 +2,11 @@
 
 import { parseArgs } from 'node:util';
 import { Octokit } from 'octokit';
+import * as z from 'zod';
 import { readTextFile, writeCliError } from './cli-utils.ts';
-import type { WritableTextStream } from './cli-utils.ts';
-import { parseLabelSpecs } from './label-types.ts';
+import type { CliIO } from './cli-utils.ts';
+import { LabelSpecSchema, parseLabelSpecs } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
-
-export interface RepoSummary {
-  name: string;
-  archived?: boolean;
-  disabled?: boolean;
-  fork?: boolean;
-}
-
-export interface RepoLabel {
-  name: string;
-  color: string;
-  description: string | null;
-}
 
 export type PlannedLabelChange =
   | {
@@ -30,16 +18,13 @@ export type PlannedLabelChange =
   | {
       action: 'update';
       name: string;
+      /** Set when normalizing case differences (e.g. `"Bug"` -> `"bug"`); omitted if casing already matches. */
       new_name?: string;
       color: string;
       description: string;
+      /** Human-readable summary of changed fields for log output (e.g. `color: #ff0000 -> #d73a4a`), stripped before sending to GitHub. */
       diff: string;
     };
-
-export interface RepoFilterResult {
-  targets: RepoSummary[];
-  skippedCount: number;
-}
 
 export interface SyncOrgLabelsOptions {
   org: string;
@@ -49,50 +34,25 @@ export interface SyncOrgLabelsOptions {
   log?: (line: string) => void;
 }
 
-export interface SyncCliIO {
-  stdout: WritableTextStream;
-  stderr: WritableTextStream;
-  env?: NodeJS.ProcessEnv;
-  readFile?: (path: string) => Promise<string>;
-  createOctokit?: (token: string) => Octokit;
-}
-
-// GitHub account and organization names are 1–39 ASCII alphanumeric characters
-// or single hyphens, and cannot begin or end with a hyphen (consecutive hyphens
-// are rejected in validateOrgName below):
-// https://docs.github.com/en/enterprise-cloud@latest/admin/managing-iam/iam-configuration-reference/username-considerations-for-external-authentication
-const ORG_NAME_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
-
-// GitHub repository names are 1–100 characters of ASCII letters, digits, `.`,
-// `-`, and `_`:
-// https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-new-repository
-// Reserved relative-path segments (`.` and `..`) and other dot-only names are
-// rejected separately via DOT_ONLY_PATTERN in validateRepoName.
-const REPO_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,100}$/;
-const DOT_ONLY_PATTERN = /^\.+$/;
-const TOKEN_DISALLOWED_CHARS = /[\s\u0000-\u001f\u007f-\u009f]/;
-
 /**
  * Validates and trims a GitHub organization login name so it cannot contain
  * path traversal segments or slash characters.
+ *
+ * GitHub account and organization names are 1–39 ASCII alphanumeric characters
+ * or single hyphens, and cannot begin or end with a hyphen:
+ * https://docs.github.com/en/enterprise-cloud@latest/admin/managing-iam/iam-configuration-reference/username-considerations-for-external-authentication
  */
 export function validateOrgName(rawOrg: string): string {
   const trimmed = rawOrg.trim();
-  if (!ORG_NAME_PATTERN.test(trimmed) || trimmed.includes('--')) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 39 ||
+    !/^[a-zA-Z0-9-]+$/.test(trimmed) ||
+    trimmed.startsWith('-') ||
+    trimmed.endsWith('-') ||
+    trimmed.includes('--')
+  ) {
     throw new Error(`Invalid GitHub organization name: ${JSON.stringify(rawOrg)}`);
-  }
-  return trimmed;
-}
-
-/**
- * Validates and trims a GitHub repository name so it cannot contain path
- * traversal segments or slash characters.
- */
-export function validateRepoName(rawRepo: string, context?: string): string {
-  const suffix = context ? ` (${context})` : '';
-  const trimmed = rawRepo.trim();
-  if (!REPO_NAME_PATTERN.test(trimmed) || DOT_ONLY_PATTERN.test(trimmed)) {
-    throw new Error(`Invalid GitHub repository name${suffix}: ${JSON.stringify(rawRepo)}`);
   }
   return trimmed;
 }
@@ -106,38 +66,12 @@ export function readGitHubToken(env: NodeJS.ProcessEnv = process.env): string {
   if (!rawToken || rawToken.trim().length === 0) {
     throw new Error('Missing GitHub authentication token: set GITHUB_TOKEN in the environment');
   }
-  if (TOKEN_DISALLOWED_CHARS.test(rawToken)) {
+  if (/[\s\u0000-\u001f\u007f-\u009f]/.test(rawToken)) {
     throw new Error(
       'Invalid GitHub authentication token: token must not contain whitespace or control characters',
     );
   }
   return rawToken;
-}
-
-/**
- * Selects target repositories, skipping archived, disabled, and forked repos,
- * and sorts targets by name.
- */
-export function selectTargetRepos(repos: readonly RepoSummary[]): RepoFilterResult {
-  const validatedRepos = repos
-    .map((repo) => ({
-      ...repo,
-      name: validateRepoName(repo.name, 'organization repository list'),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'en'));
-
-  const targets: RepoSummary[] = [];
-  let skippedCount = 0;
-
-  for (const repo of validatedRepos) {
-    if (repo.archived || repo.disabled || repo.fork) {
-      skippedCount += 1;
-      continue;
-    }
-    targets.push(repo);
-  }
-
-  return { targets, skippedCount };
 }
 
 /**
@@ -148,9 +82,11 @@ export function selectTargetRepos(repos: readonly RepoSummary[]): RepoFilterResu
  */
 export function planRepoLabelChanges(
   desiredLabels: readonly LabelSpec[],
-  existingLabels: readonly RepoLabel[],
+  existingLabels: readonly LabelSpec[],
 ): PlannedLabelChange[] {
-  const existingByLowerName = new Map<string, RepoLabel>();
+  // JS has no built-in Unicode case-folding function (like Python's `casefold()`),
+  // so use locale-independent `toLowerCase()` for case-insensitive Map keys.
+  const existingByLowerName = new Map<string, LabelSpec>();
   for (const existing of existingLabels) {
     existingByLowerName.set(existing.name.toLowerCase(), existing);
   }
@@ -168,20 +104,17 @@ export function planRepoLabelChanges(
       continue;
     }
 
-    const existingColor = existing.color.replace(/^#/, '').toLowerCase();
-    const existingDescription = existing.description ?? '';
-    const targetDescription = desired.description === '' ? existingDescription : desired.description;
-
     const diffParts: string[] = [];
     if (existing.name !== desired.name) {
       diffParts.push(`name: ${JSON.stringify(existing.name)} -> ${JSON.stringify(desired.name)}`);
     }
-    if (existingColor !== desired.color) {
-      diffParts.push(`color: #${existingColor} -> #${desired.color}`);
+    if (existing.color !== desired.color) {
+      diffParts.push(`color: #${existing.color} -> #${desired.color}`);
     }
-    if (existingDescription !== targetDescription) {
+    const targetDescription = desired.description === '' ? existing.description : desired.description;
+    if (existing.description !== targetDescription) {
       diffParts.push(
-        `description: ${JSON.stringify(existingDescription)} -> ${JSON.stringify(targetDescription)}`,
+        `description: ${JSON.stringify(existing.description)} -> ${JSON.stringify(targetDescription)}`,
       );
     }
 
@@ -214,7 +147,12 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void
     type: 'all',
     per_page: 100,
   });
-  const { targets, skippedCount } = selectTargetRepos(allRepos);
+  // `repos.listForOrg` defaults to `sort: 'created'`, so sort alphabetically
+  // for deterministic dry-run and apply output.
+  const targets = allRepos
+    .filter((repo) => !repo.archived && !repo.disabled && !repo.fork)
+    .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  const skippedCount = allRepos.length - targets.length;
 
   const prefix = apply ? '[APPLY]' : '[DRY RUN]';
   log(
@@ -228,7 +166,7 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void
 
   for (const repo of targets) {
     try {
-      const existingLabels = await options.octokit.paginate(
+      const rawExistingLabels = await options.octokit.paginate(
         options.octokit.rest.issues.listLabelsForRepo,
         {
           owner: org,
@@ -236,6 +174,7 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void
           per_page: 100,
         },
       );
+      const existingLabels = z.array(LabelSpecSchema).parse(rawExistingLabels);
       const changes = planRepoLabelChanges(options.labels, existingLabels);
 
       if (changes.length === 0) {
@@ -264,11 +203,14 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void
         } else {
           log(`  ~ update ${JSON.stringify(change.name)} (${change.diff})`);
           if (apply) {
-            const { action: _, diff: __, ...params } = change;
+            const { name, new_name, color, description } = change;
             await options.octokit.rest.issues.updateLabel({
               owner: org,
               repo: repo.name,
-              ...params,
+              name,
+              new_name,
+              color,
+              description,
             });
           }
           labelUpdates += 1;
@@ -307,15 +249,18 @@ Options:
  */
 export async function runSyncCli(
   argv: string[],
-  io: SyncCliIO = {
-    stdout: process.stdout,
-    stderr: process.stderr,
-  },
+  {
+    stdout = process.stdout,
+    stderr = process.stderr,
+    env = process.env,
+    readFile,
+    createOctokit = (auth) => new Octokit({ auth }),
+  }: Partial<CliIO & { env: NodeJS.ProcessEnv; createOctokit: (token: string) => Octokit }> = {},
 ): Promise<number> {
   try {
-    const { values, positionals } = parseArgs({
+    const { values } = parseArgs({
       args: argv,
-      allowPositionals: true,
+      allowPositionals: false,
       options: {
         org: { type: 'string' },
         labels: { type: 'string', short: 'l' },
@@ -325,12 +270,8 @@ export async function runSyncCli(
     });
 
     if (values.help) {
-      io.stdout.write(HELP_TEXT);
+      stdout.write(HELP_TEXT);
       return 0;
-    }
-
-    if (positionals.length > 0) {
-      throw new Error(`Unexpected positional argument(s): ${positionals.join(', ')}`);
     }
 
     if (!values.org?.trim()) {
@@ -342,7 +283,7 @@ export async function runSyncCli(
       throw new Error('Missing required -l/--labels <file> flag');
     }
 
-    const labelsJsonText = await readTextFile(values.labels, io.readFile);
+    const labelsJsonText = await readTextFile(values.labels, readFile);
 
     let parsedJson: unknown;
     try {
@@ -353,20 +294,20 @@ export async function runSyncCli(
     }
     const labels = parseLabelSpecs(parsedJson);
 
-    const token = readGitHubToken(io.env ?? process.env);
-    const octokit = (io.createOctokit ?? ((auth) => new Octokit({ auth })))(token);
+    const token = readGitHubToken(env);
+    const octokit = createOctokit(token);
 
     await syncOrgLabels({
       org,
       labels,
       octokit,
       apply: values.apply,
-      log: (line) => io.stdout.write(`${line}\n`),
+      log: (line) => stdout.write(`${line}\n`),
     });
 
     return 0;
   } catch (error: unknown) {
-    return writeCliError(io.stderr, error);
+    return writeCliError(stderr, error);
   }
 }
 

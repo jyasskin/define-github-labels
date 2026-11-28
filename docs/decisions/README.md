@@ -26,7 +26,7 @@ As established in [0001-record-architecture-decisions.md](./0001-record-architec
 | [0010](./0010-authenticate-via-env-tokens-and-validated-https-api-urls.md) | Authenticate via Environment Tokens Against `api.github.com` | Require env tokens without echoing secrets and target `https://api.github.com` |
 | [0011](./0011-default-to-dry-run-and-require-apply-for-writes.md) | Default to Dry-Run Mode and Require `--apply` for Writes | Preview planned changes safely unless `--apply` is specified |
 | [0012](./0012-fail-fast-on-repository-api-errors.md) | Fail Fast on Repository API Errors | Abort immediately on the first repository API failure with `org/repo` context |
-| [0013](./0013-scope-zod-to-json-object-validation.md) | Scope Zod to JSON Label Object Validation | Validate JSON label objects with `zod`; keep top-level strings and array checks in plain TS |
+| [0013](./0013-scope-zod-to-json-object-validation.md) | Scope Zod to JSON Label Object Validation | Validate label objects and arrays with `zod`; keep top-level string checks in plain TS |
 | [0014](./0014-validate-github-limits-and-identifiers-upfront.md) | Validate GitHub Identifier and Label Limits Upfront | Enforce documented GitHub name, hex color, and description limits before writes |
 | [0015](./0015-eager-control-character-rejection.md) | Rely on Domain Validators and Safe Serializers Instead of Pervasive Control-Character Rejection | Drop cross-cutting control-char guards; rely on boundary validators and safe serializers |
 | [0016](./0016-ignore-oldnames-label-migrations.md) | Ignore `oldnames` Label Rename Metadata | Strip `oldnames` for now rather than migrating issues/PRs off legacy label names |

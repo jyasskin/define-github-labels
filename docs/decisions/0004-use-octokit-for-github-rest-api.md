@@ -18,4 +18,4 @@ Synchronizing labels across an organization requires listing all organization re
 ## Decision
 
 Import `Octokit` statically in `src/sync-org-labels.ts` and call `octokit.paginate` (for `repos.listForOrg` and `issues.listLabelsForRepo`), `octokit.rest.issues.createLabel`, and `octokit.rest.issues.updateLabel` directly.
-Accept an `Octokit` instance in `syncOrgLabels` and an optional synchronous `createOctokit` factory in `SyncCliIO` so `test/sync-org-labels.test.ts` can inject `new Octokit({ auth, request: { fetch } })` offline.
+Accept an `Octokit` instance in `syncOrgLabels` and an optional synchronous `createOctokit` factory in `runSyncCli` so `test/sync-org-labels.test.ts` can inject `new Octokit({ auth, request: { fetch } })` offline.

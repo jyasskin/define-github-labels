@@ -35,9 +35,9 @@ Security checks need a clear threat model so the codebase defends real trust bou
 
 Scope security validation to credential handling and API request integrity:
 
-- Reject missing, whitespace-containing, or control-character-containing tokens in `readGitHubToken` (`TOKEN_DISALLOWED_CHARS`) without echoing token values.
-- Validate organization and API-returned repository names against GitHub's ASCII identifier grammar (`ORG_NAME_PATTERN`, `REPO_NAME_PATTERN`, and `DOT_ONLY_PATTERN`) to prevent path traversal or slash injection.
-- Rely on Octokit's RFC 6570 URL template encoding (`encodeURIComponent`) for `{name}` in `PATCH /repos/{owner}/{repo}/labels/{name}` and JSON serialization for API request bodies.
+- Reject missing, whitespace-containing, or control-character-containing tokens in `readGitHubToken` without echoing token values.
+- Validate CLI organization names against GitHub's ASCII identifier grammar (`validateOrgName`) to prevent path traversal or slash injection, and trust `https://api.github.com` for API-returned repository names.
+- Rely on Octokit's RFC 6570 URI template percent-encoding (which applies JavaScript's `encodeURIComponent` plus `[!'()*]` encoding to path parameters) for `{name}` in `PATCH /repos/{owner}/{repo}/labels/{name}`, and JSON serialization for API request bodies.
 - Rely on `JSON.stringify` for JSON output and diff formatting rather than adding custom terminal-escaping helpers.
 
 ## Consequences

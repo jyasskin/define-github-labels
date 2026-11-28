@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Octokit } from 'octokit';
-import { normalizeLabelSpec, parseLabelSpecs } from '../src/label-types.ts';
+import { parseLabelSpecs } from '../src/label-types.ts';
 import type { LabelSpec } from '../src/label-types.ts';
 import {
   planRepoLabelChanges,
   readGitHubToken,
   runSyncCli,
-  selectTargetRepos,
   syncOrgLabels,
   validateOrgName,
-  validateRepoName,
 } from '../src/sync-org-labels.ts';
-import type { RepoLabel, RepoSummary } from '../src/sync-org-labels.ts';
 
 function makeStream() {
   let text = '';
@@ -26,8 +23,8 @@ interface RecordedRequest {
 }
 
 function makeMockOctokit(options: {
-  repoPages: RepoSummary[][];
-  labelsByRepo?: Record<string, RepoLabel[]>;
+  repoPages: Array<Array<{ name: string; archived?: boolean; disabled?: boolean; fork?: boolean }>>;
+  labelsByRepo?: Record<string, Array<{ name: string; color: string; description: string | null }>>;
   onPost?: (url: string, body: unknown) => Response | void;
 }): { octokit: Octokit; requests: RecordedRequest[] } {
   const requests: RecordedRequest[] = [];
@@ -75,12 +72,12 @@ function makeMockOctokit(options: {
   };
 }
 
-describe('normalizeLabelSpec & parseLabelSpecs', () => {
+describe('parseLabelSpecs', () => {
   it('normalizes 3-digit and 6-digit hex colors and rejects invalid colors', () => {
-    assert.equal(normalizeLabelSpec({ name: 'bug', color: '#ABC' }).color, 'aabbcc');
-    assert.equal(normalizeLabelSpec({ name: 'bug', color: '  FBA711 ' }).color, 'fba711');
-    assert.throws(() => normalizeLabelSpec({ name: 'bug', color: '#12345' }), /Invalid hex color/);
-    assert.throws(() => normalizeLabelSpec({ name: 'bug', color: 'zzzzzz' }), /Invalid hex color/);
+    assert.equal(parseLabelSpecs([{ name: 'bug', color: '#ABC' }])[0]?.color, 'aabbcc');
+    assert.equal(parseLabelSpecs([{ name: 'bug', color: '  FBA711 ' }])[0]?.color, 'fba711');
+    assert.throws(() => parseLabelSpecs([{ name: 'bug', color: '#12345' }]), /Invalid hex color/);
+    assert.throws(() => parseLabelSpecs([{ name: 'bug', color: 'zzzzzz' }]), /Invalid hex color/);
   });
 
   it('parses label specs, normalizes null descriptions, deduplicates, and rejects conflicts', () => {
@@ -91,8 +88,8 @@ describe('normalizeLabelSpec & parseLabelSpecs', () => {
     assert.deepEqual(parsed, [{ name: 'bug', color: 'd73a4a', description: '' }]);
 
     const badCases: Array<[unknown, RegExp]> = [
-      [[], /empty/],
-      [{}, /array/],
+      [[], />=1/],
+      [{}, /expected array/],
       [
         [
           { name: 'bug', color: 'd73a4a', description: 'a' },
@@ -144,15 +141,8 @@ describe('input validators & readGitHubToken', () => {
   it('validates org names and rejects traversal or slash characters', () => {
     assert.equal(validateOrgName(' w3ctag '), 'w3ctag');
     assert.equal(validateOrgName('a'), 'a');
-    for (const badOrg of ['..', '.', 'foo/bar', '-leading', 'trailing-', 'double--hyphen']) {
+    for (const badOrg of ['', '..', '.', 'foo/bar', '-leading', 'trailing-', 'double--hyphen', 'a'.repeat(40)]) {
       assert.throws(() => validateOrgName(badOrg), /Invalid GitHub organization name/);
-    }
-  });
-
-  it('validates repo names and rejects traversal or slash characters', () => {
-    assert.equal(validateRepoName(' .github '), '.github');
-    for (const badRepo of ['.', '..', '...', 'a/b']) {
-      assert.throws(() => validateRepoName(badRepo), /Invalid GitHub repository name/);
     }
   });
 
@@ -174,25 +164,6 @@ describe('input validators & readGitHubToken', () => {
   });
 });
 
-describe('selectTargetRepos', () => {
-  it('skips archived, disabled, and fork repos, sorts targets, and rejects unsafe repo names', () => {
-    const sampleRepos: RepoSummary[] = [
-      { name: 'repo-b' },
-      { name: 'repo-archived', archived: true },
-      { name: 'repo-disabled', disabled: true },
-      { name: 'repo-fork', fork: true },
-      { name: 'repo-a' },
-    ];
-    const result = selectTargetRepos(sampleRepos);
-    assert.deepEqual(
-      result.targets.map((r) => r.name),
-      ['repo-a', 'repo-b'],
-    );
-    assert.equal(result.skippedCount, 3);
-    assert.throws(() => selectTargetRepos([{ name: '../evil' }]), /Invalid GitHub repository name/);
-  });
-});
-
 describe('planRepoLabelChanges', () => {
   it('plans creates, case-insensitive updates, empty-description preservation, and ignores extra repo labels', () => {
     const desired: LabelSpec[] = [
@@ -202,9 +173,9 @@ describe('planRepoLabelChanges', () => {
       { name: 'needs-review', color: '1d76db', description: '' },
       { name: 'enhancement', color: 'a2eeef', description: 'New feature' },
     ];
-    const existing: RepoLabel[] = [
-      { name: 'Bug', color: 'D73A4A', description: "Something isn't working" },
-      { name: 'triage', color: '006B75', description: 'Repo-specific triage description' },
+    const existing: LabelSpec[] = [
+      { name: 'Bug', color: 'd73a4a', description: "Something isn't working" },
+      { name: 'triage', color: '006b75', description: 'Repo-specific triage description' },
       { name: 'Needs-Review', color: 'ff0000', description: 'Repo review notes' },
       { name: 'enhancement', color: 'a2eeef', description: 'New feature' },
       { name: 'custom-repo-only', color: 'cccccc', description: 'Keep untouched' },
@@ -240,7 +211,7 @@ describe('planRepoLabelChanges', () => {
     assert.deepEqual(
       planRepoLabelChanges(
         [{ name: 'bug', color: 'd73a4a', description: 'Updated description' }],
-        [{ name: 'bug', color: 'd73a4a', description: null }],
+        [{ name: 'bug', color: 'd73a4a', description: '' }],
       ),
       [
         {
@@ -261,18 +232,18 @@ describe('syncOrgLabels', () => {
     { name: 'triage', color: '006b75', description: '' },
   ];
 
-  it('runs in dry-run mode by default without mutating GitHub and paginates org repos', async () => {
+  it('runs in dry-run mode by default, paginates, sorts targets, and skips archived/disabled/fork repos', async () => {
     const { octokit, requests } = makeMockOctokit({
       repoPages: [
-        [{ name: 'alpha' }],
-        [{ name: 'beta' }, { name: 'archived-repo', archived: true }],
+        [{ name: 'beta' }, { name: 'disabled-repo', disabled: true }],
+        [{ name: 'alpha' }, { name: 'archived-repo', archived: true }, { name: 'fork-repo', fork: true }],
       ],
       labelsByRepo: {
         alpha: [
           { name: 'bug', color: 'd73a4a', description: 'Broken' },
           { name: 'triage', color: '006b75', description: 'Keep me' },
         ],
-        beta: [{ name: 'Bug', color: '111111', description: 'Old' }],
+        beta: [{ name: 'Bug', color: '111111', description: null }],
       },
     });
 
@@ -285,9 +256,15 @@ describe('syncOrgLabels', () => {
     });
 
     assert.equal(requests.filter((r) => r.method === 'POST' || r.method === 'PATCH').length, 0);
+    assert.deepEqual(
+      requests
+        .filter((r) => r.method === 'GET' && r.url.includes('/labels'))
+        .map((r) => new URL(r.url).pathname),
+      ['/repos/w3ctag/alpha/labels', '/repos/w3ctag/beta/labels'],
+    );
     const output = logs.join('\n');
-    assert.match(output, /\[DRY RUN\] Syncing 2 default label\(s\) across 2 repository\(ies\) in w3ctag \(1 skipped\)/);
-    assert.match(output, /1 create\(s\) and 1 update\(s\) across 1 of 2 repository\(ies\) \(1 already in sync, 1 skipped\)\. Re-run with --apply/);
+    assert.match(output, /\[DRY RUN\] Syncing 2 default label\(s\) across 2 repository\(ies\) in w3ctag \(3 skipped\)/);
+    assert.match(output, /1 create\(s\) and 1 update\(s\) across 1 of 2 repository\(ies\) \(1 already in sync, 3 skipped\)\. Re-run with --apply/);
   });
 
   it('applies creates and updates with percent-encoded special label names when apply=true', async () => {
@@ -409,7 +386,7 @@ describe('runSyncCli', () => {
     const cases: Array<{ argv: string[]; readFile?: () => Promise<string>; pattern: RegExp }> = [
       { argv: ['--org', '../evil', '--labels', 'labels.json'], pattern: /Invalid GitHub organization name/ },
       { argv: ['--org', 'w3ctag'], pattern: /Missing required -l\/--labels/ },
-      { argv: ['--org', 'w3ctag', '--labels', 'labels.json', 'extra'], pattern: /Unexpected positional/ },
+      { argv: ['--org', 'w3ctag', '--labels', 'labels.json', 'extra'], pattern: /positional/i },
     ];
 
     for (const { argv, readFile, pattern } of cases) {

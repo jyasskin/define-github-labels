@@ -4,6 +4,12 @@ export interface WritableTextStream {
   write(chunk: string): unknown;
 }
 
+export interface CliIO {
+  stdout: WritableTextStream;
+  stderr: WritableTextStream;
+  readFile: (path: string) => Promise<string>;
+}
+
 /**
  * Reads UTF-8 text from `filePath`, rejecting empty paths.
  */
