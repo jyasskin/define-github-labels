@@ -1,11 +1,9 @@
-# sync-github-org-labels
+# Define Labels Across a GitHub Organization
 
-Two Node.js 26 native TypeScript scripts to ensure a GitHub organization's default repository labels exist with matching name casing, color, and description across the organization's repositories.
+Node.js 26 native TypeScript scripts to define a set of repository labels (matching name casing, color, and description) across a GitHub organization's repositories:
 
-Because GitHub does not expose an organization's **Repository defaults** labels over REST or GraphQL, this workflow splits into two composable scripts connected by JSON:
-
-1. `src/define-labels.ts`: Reads a labels JSON file and synchronizes those labels across an organization's repositories via GitHub's REST API (`octokit`).
-2. `src/extract-labels-from-org-defaults.ts`: Optional helper that extracts default labels from one or more saved `https://github.com/organizations/<org>/settings/repository-defaults` HTML pages into JSON.
+1. `src/define-labels.ts` (`bin`: `define-github-labels`): Reads a labels JSON file and synchronizes those labels across an organization's repositories via GitHub's REST API (`octokit`).
+2. `src/extract-labels-from-org-defaults.ts` (`bin`: `extract-labels-from-github-org-defaults`): Optional helper that extracts default labels from one or more saved `https://github.com/organizations/<org>/settings/repository-defaults` HTML pages into JSON, since GitHub does not expose an organization's **Repository defaults** labels over REST or GraphQL.
 
 ## LLM Use
 
@@ -25,22 +23,33 @@ pnpm install
 
 ## Usage
 
-### 1. Save your organization's default labels page(s)
+### 1. Prepare a labels JSON file
 
-Open `https://github.com/organizations/<org>/settings/repository-defaults` in a browser while signed in as an organization owner and save the HTML page (`Save Page As...` -> Webpage, HTML Only).
+`define-labels.ts` takes any JSON array of `{ name, color, description? }` objects as its positional `<labels-file>` argument.
+Unknown properties are ignored, and GitHub's 50-character label name limit and [100-character description API limit](https://docs.github.com/en/rest/issues/labels#create-a-label) are validated upfront.
 
-If the organization has multiple pages of default labels (`?page=2`, etc.), save all pages and pass every file to `extract-labels-from-org-defaults.ts`. The parser verifies the total unique label count against the page header's `.js-labels-count` and fails fast if any page is missing.
+If you want to extract labels from your organization's GitHub **Repository defaults** settings instead of maintaining a JSON file by hand:
 
-### 2. Parse HTML to JSON and preview (dry-run)
+1. Open `https://github.com/organizations/<org>/settings/repository-defaults` in a browser while signed in as an organization owner and save the HTML page (`Save Page As...` -> Webpage, HTML Only).
+   If the organization has multiple pages of default labels (`?page=2`, etc.), save every page.
+2. Extract the labels to JSON (the script verifies the total unique label count against `.js-labels-count` and fails fast if any page is missing):
 
-Parse the saved HTML page(s) to a JSON file, inspect or edit it if desired, and run a dry-run sync (or pass any compatible JSON array of `{ name, color, description? }` objects directly as the positional `<labels-file>` argument — unknown properties are ignored, and GitHub's 50-character label name limit and [100-character description API limit](https://docs.github.com/en/rest/issues/labels#create-a-label) are validated upfront):
+   ```bash
+   node src/extract-labels-from-org-defaults.ts page1.html page2.html > labels.json
+   ```
+
+   (Or `extract-labels-from-github-org-defaults page1.html page2.html > labels.json` when installed.)
+
+### 2. Preview changes (dry-run)
+
+Set `GITHUB_TOKEN` and run a dry-run sync to preview planned creates and updates without mutating GitHub:
 
 ```bash
 export GITHUB_TOKEN="$(gh auth token)"
-
-node src/extract-labels-from-org-defaults.ts page1.html page2.html > labels.json
 node src/define-labels.ts --org <org> labels.json
 ```
+
+(Or `define-github-labels --org <org> labels.json` when installed.)
 
 ### 3. Apply changes
 
@@ -52,7 +61,8 @@ node src/define-labels.ts --org <org> --apply labels.json
 
 ## Authentication & Reconciliation Rules
 
-- **Authentication**: Reads `GITHUB_TOKEN` from the environment. It never shells out to `gh`.
+- **Authentication**: Reads `GITHUB_TOKEN` from the environment (it never shells out to `gh`).
+  To create or update labels with `--apply`, the token needs **Issues** write or **Pull requests** write access on the target repositories (see GitHub's [label endpoint permissions](https://docs.github.com/en/rest/issues/labels#create-a-label)).
 - **Targeted repositories**: Targets all non-archived, non-disabled, non-fork repositories (public, internal, and private, including repositories with Issues disabled since PRs use labels).
 - **Label matching & updates**:
   - Matches existing repository labels **case-insensitively**.
