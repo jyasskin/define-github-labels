@@ -1,6 +1,7 @@
 # 17. Scope Security Validation to Exploitable State Changes and Credential Boundaries
 
 Date: 2026-11-27
+Updated: 2026-11-28
 
 ## Context
 
@@ -37,6 +38,7 @@ Scope security validation to credential handling and API request integrity:
 
 - Reject missing, whitespace-containing, or control-character-containing tokens in `readGitHubToken` without echoing token values.
 - Validate CLI organization names against GitHub's ASCII identifier grammar (`validateOrgName`) to prevent path traversal or slash injection, and trust `https://api.github.com` for API-returned repository names.
+- Reject `.` and `..` label names in `LabelSpecSchema` because `encodeURIComponent` leaves them unencoded and they would otherwise normalize `PATCH` label URLs upward.
 - Rely on Octokit's RFC 6570 URI template percent-encoding (which applies JavaScript's `encodeURIComponent` plus `[!'()*]` encoding to path parameters) for `{name}` in `PATCH /repos/{owner}/{repo}/labels/{name}`, and JSON serialization for API request bodies.
 - Rely on `JSON.stringify` for JSON output and diff formatting rather than adding custom terminal-escaping helpers.
 

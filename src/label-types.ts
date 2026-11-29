@@ -12,6 +12,11 @@ export const LabelSpecSchema = z.object({
     .max(50, {
       error: (iss) =>
         `Label name exceeds GitHub's 50-character limit (${String(iss.input).length} characters)`,
+    })
+    // `encodeURIComponent('.')` and `encodeURIComponent('..')` are unencoded,
+    // so allowing dot-only path segments would normalize PATCH label URLs upward.
+    .refine((val) => val !== '.' && val !== '..', {
+      error: 'Label name must not be "." or ".."',
     }),
   color: z
     .string()

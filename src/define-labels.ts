@@ -77,7 +77,7 @@ export function readGitHubToken(env: NodeJS.ProcessEnv = process.env): string {
 /**
  * Computes the minimal creates/updates needed for a single repository to match
  * `desiredLabels` case-insensitively while preserving existing repo label
- * descriptions when the org default description is empty, and leaving extra
+ * descriptions when the desired label description is empty, and leaving extra
  * repo-specific labels untouched.
  */
 export function planRepoLabelChanges(
@@ -137,12 +137,16 @@ export function planRepoLabelChanges(
  * Synchronizes `labels` across all targeted repositories in `org`.
  * Aborts immediately on the first GitHub API error.
  */
-export async function defineLabels(options: DefineLabelsOptions): Promise<void> {
-  const org = validateOrgName(options.org);
-  const apply = options.apply ?? false;
-  const log = options.log ?? (() => {});
+export async function defineLabels({
+  org: rawOrg,
+  labels,
+  octokit,
+  apply = false,
+  log = () => {},
+}: DefineLabelsOptions): Promise<void> {
+  const org = validateOrgName(rawOrg);
 
-  const allRepos = await options.octokit.paginate(options.octokit.rest.repos.listForOrg, {
+  const allRepos = await octokit.paginate(octokit.rest.repos.listForOrg, {
     org,
     type: 'all',
     per_page: 100,
@@ -156,7 +160,7 @@ export async function defineLabels(options: DefineLabelsOptions): Promise<void> 
 
   const prefix = apply ? '[APPLY]' : '[DRY RUN]';
   log(
-    `${prefix} Syncing ${options.labels.length} label(s) across ${targets.length} repository(ies) in ${org} (${skippedCount} skipped).`,
+    `${prefix} Syncing ${labels.length} label(s) across ${targets.length} repository(ies) in ${org} (${skippedCount} skipped).`,
   );
 
   let reposWithChanges = 0;
@@ -166,8 +170,8 @@ export async function defineLabels(options: DefineLabelsOptions): Promise<void> 
 
   for (const repo of targets) {
     try {
-      const rawExistingLabels = await options.octokit.paginate(
-        options.octokit.rest.issues.listLabelsForRepo,
+      const rawExistingLabels = await octokit.paginate(
+        octokit.rest.issues.listLabelsForRepo,
         {
           owner: org,
           repo: repo.name,
@@ -175,7 +179,7 @@ export async function defineLabels(options: DefineLabelsOptions): Promise<void> 
         },
       );
       const existingLabels = z.array(LabelSpecSchema).parse(rawExistingLabels);
-      const changes = planRepoLabelChanges(options.labels, existingLabels);
+      const changes = planRepoLabelChanges(labels, existingLabels);
 
       if (changes.length === 0) {
         reposInSync += 1;
@@ -191,7 +195,7 @@ export async function defineLabels(options: DefineLabelsOptions): Promise<void> 
               `(color: #${change.color}, description: ${JSON.stringify(change.description)})`,
           );
           if (apply) {
-            await options.octokit.rest.issues.createLabel({
+            await octokit.rest.issues.createLabel({
               owner: org,
               repo: repo.name,
               name: change.name,
@@ -204,7 +208,7 @@ export async function defineLabels(options: DefineLabelsOptions): Promise<void> 
           log(`  ~ update ${JSON.stringify(change.name)} (${change.diff})`);
           if (apply) {
             const { name, new_name, color, description } = change;
-            await options.octokit.rest.issues.updateLabel({
+            await octokit.rest.issues.updateLabel({
               owner: org,
               repo: repo.name,
               name,

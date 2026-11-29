@@ -22,13 +22,16 @@ interface RecordedRequest {
   body: unknown;
 }
 
-function makeMockOctokit(options: {
+function makeMockOctokit({
+  repoPages,
+  labelsByRepo = {},
+  onPost,
+}: {
   repoPages: Array<Array<{ name: string; archived?: boolean; disabled?: boolean; fork?: boolean }>>;
   labelsByRepo?: Record<string, Array<{ name: string; color: string; description: string | null }>>;
   onPost?: (url: string, body: unknown) => Response | void;
 }): { octokit: Octokit; requests: RecordedRequest[] } {
   const requests: RecordedRequest[] = [];
-  const labelsByRepo = options.labelsByRepo ?? {};
 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -39,9 +42,9 @@ function makeMockOctokit(options: {
     const parsed = new URL(url);
     if (method === 'GET' && /^\/orgs\/[^/]+\/repos$/.test(parsed.pathname)) {
       const pageNum = Number(parsed.searchParams.get('page') ?? '1');
-      const page = options.repoPages[pageNum - 1] ?? [];
+      const page = repoPages[pageNum - 1] ?? [];
       const headers: Record<string, string> = {};
-      if (pageNum < options.repoPages.length) {
+      if (pageNum < repoPages.length) {
         const nextUrl = new URL(url);
         nextUrl.searchParams.set('page', String(pageNum + 1));
         headers.link = `<${nextUrl.toString()}>; rel="next"`;
@@ -55,7 +58,7 @@ function makeMockOctokit(options: {
     }
 
     if (method === 'POST' && labelsMatch) {
-      const override = options.onPost?.(url, body);
+      const override = onPost?.(url, body);
       return override ?? Response.json(body, { status: 201 });
     }
 
@@ -91,6 +94,8 @@ describe('parseLabelSpecs', () => {
     const badCases: Array<[unknown, RegExp]> = [
       [[], />=1/],
       [{}, /expected array/],
+      [[{ name: '.', color: 'd73a4a' }], /must not be "\." or "\.\."/],
+      [[{ name: '..', color: 'd73a4a' }], /must not be "\." or "\.\."/],
       [
         [
           { name: 'bug', color: 'd73a4a', description: 'a' },
@@ -384,20 +389,19 @@ describe('runDefineLabelsCli', () => {
   });
 
   it('rejects invalid CLI inputs, missing <labels-file>, and extra positionals', async () => {
-    const cases: Array<{ argv: string[]; readFile?: () => Promise<string>; pattern: RegExp }> = [
+    const cases: Array<{ argv: string[]; pattern: RegExp }> = [
       { argv: ['--org', '../evil', 'labels.json'], pattern: /Invalid GitHub organization name/ },
       { argv: ['--org', 'w3ctag'], pattern: /Expected a single <labels-file> argument, got 0/ },
       { argv: ['--org', 'w3ctag', 'labels.json', 'extra.json'], pattern: /Expected a single <labels-file> argument, got 2/ },
     ];
 
-    for (const { argv, readFile, pattern } of cases) {
+    for (const { argv, pattern } of cases) {
       const stdout = makeStream();
       const stderr = makeStream();
       const code = await runDefineLabelsCli(argv, {
         stdout: stdout.stream,
         stderr: stderr.stream,
         env: { GITHUB_TOKEN: 'secret-token' },
-        readFile,
       });
       assert.equal(code, 1);
       assert.match(stderr.text(), pattern);
