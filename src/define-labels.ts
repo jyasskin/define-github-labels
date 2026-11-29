@@ -230,7 +230,7 @@ export async function defineLabels(options: DefineLabelsOptions): Promise<void> 
   );
 }
 
-const HELP_TEXT = `Usage: define-labels --org <org> [options] <labels-file>
+const HELP_TEXT = `Usage: define-github-labels --org <org> [options] <labels-file>
 
 Ensure all labels from a JSON file exist with matching casing, color,
 and description across a GitHub organization's repositories.

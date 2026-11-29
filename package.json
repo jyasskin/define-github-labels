@@ -8,8 +8,8 @@
     "node": ">=26.0.0"
   },
   "bin": {
-    "define-labels": "./src/define-labels.ts",
-    "extract-labels-from-org-defaults": "./src/extract-labels-from-org-defaults.ts"
+    "define-github-labels": "./src/define-labels.ts",
+    "extract-labels-from-github-org-defaults": "./src/extract-labels-from-org-defaults.ts"
   },
   "scripts": {
     "define-labels": "node src/define-labels.ts",

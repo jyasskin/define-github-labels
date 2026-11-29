@@ -131,7 +131,7 @@ export function extractLabelsFromOrgDefaultsHtml(pages: readonly HtmlPageInput[]
   return labels;
 }
 
-const HELP_TEXT = `Usage: extract-labels-from-org-defaults [options] <html-file> [html-file ...]
+const HELP_TEXT = `Usage: extract-labels-from-github-org-defaults [options] <html-file> [html-file ...]
 
 Parse one or more saved GitHub organization settings/repository-defaults HTML
 pages and write a normalized JSON array of { name, color, description } objects
