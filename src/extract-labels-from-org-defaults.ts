@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
+import { readFile as fsReadFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { load } from 'cheerio';
 import type { CheerioAPI } from 'cheerio';
-import { readTextFile, writeCliError } from './cli-utils.ts';
+import { writeCliError } from './cli-utils.ts';
 import type { CliIO } from './cli-utils.ts';
 import { parseLabelSpecs } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
@@ -148,7 +149,7 @@ export async function runExtractLabelsCli(
   {
     stdout = process.stdout,
     stderr = process.stderr,
-    readFile,
+    readFile = (path) => fsReadFile(path, 'utf8'),
   }: Partial<CliIO> = {},
 ): Promise<number> {
   try {
@@ -172,7 +173,7 @@ export async function runExtractLabelsCli(
     const pages: HtmlPageInput[] = [];
 
     for (const filePath of positionals) {
-      const html = await readTextFile(filePath, readFile);
+      const html = await readFile(filePath);
       pages.push({ source: filePath, html });
     }
 

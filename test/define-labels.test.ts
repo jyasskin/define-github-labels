@@ -75,14 +75,15 @@ function makeMockOctokit(options: {
 describe('parseLabelSpecs', () => {
   it('normalizes 3-digit and 6-digit hex colors and rejects invalid colors', () => {
     assert.equal(parseLabelSpecs([{ name: 'bug', color: '#ABC' }])[0]?.color, 'aabbcc');
-    assert.equal(parseLabelSpecs([{ name: 'bug', color: '  FBA711 ' }])[0]?.color, 'fba711');
+    assert.equal(parseLabelSpecs([{ name: 'bug', color: 'FBA711' }])[0]?.color, 'fba711');
     assert.throws(() => parseLabelSpecs([{ name: 'bug', color: '#12345' }]), /Invalid hex color/);
     assert.throws(() => parseLabelSpecs([{ name: 'bug', color: 'zzzzzz' }]), /Invalid hex color/);
+    assert.throws(() => parseLabelSpecs([{ name: 'bug', color: ' FBA711 ' }]), /Invalid hex color/);
   });
 
   it('parses label specs, normalizes null descriptions, deduplicates, and rejects conflicts', () => {
     const parsed = parseLabelSpecs([
-      { name: ' bug ', color: '#D73A4A', description: null },
+      { name: 'bug', color: '#D73A4A', description: null },
       { name: 'bug', color: 'd73a4a', description: '' },
     ]);
     assert.deepEqual(parsed, [{ name: 'bug', color: 'd73a4a', description: '' }]);
@@ -138,10 +139,10 @@ describe('parseLabelSpecs', () => {
 });
 
 describe('input validators & readGitHubToken', () => {
-  it('validates org names and rejects traversal or slash characters', () => {
-    assert.equal(validateOrgName(' w3ctag '), 'w3ctag');
+  it('validates org names and rejects traversal, slash, or whitespace characters', () => {
+    assert.equal(validateOrgName('w3ctag'), 'w3ctag');
     assert.equal(validateOrgName('a'), 'a');
-    for (const badOrg of ['', '..', '.', 'foo/bar', '-leading', 'trailing-', 'double--hyphen', 'a'.repeat(40)]) {
+    for (const badOrg of ['', ' w3ctag ', '..', '.', 'foo/bar', '-leading', 'trailing-', 'double--hyphen', 'a'.repeat(40)]) {
       assert.throws(() => validateOrgName(badOrg), /Invalid GitHub organization name/);
     }
   });
@@ -149,9 +150,9 @@ describe('input validators & readGitHubToken', () => {
   it('reads GITHUB_TOKEN and rejects missing or malformed tokens without leaking secrets', () => {
     assert.equal(readGitHubToken({ GITHUB_TOKEN: 'github-tok' }), 'github-tok');
     assert.throws(() => readGitHubToken({}), /GITHUB_TOKEN/);
-    assert.throws(() => readGitHubToken({ GITHUB_TOKEN: '   ' }), /GITHUB_TOKEN/);
+    assert.throws(() => readGitHubToken({ GITHUB_TOKEN: '' }), /GITHUB_TOKEN/);
 
-    for (const badToken of ['secret-token\n', 'secret token', 'secret\x1b[31m']) {
+    for (const badToken of ['   ', 'secret-token\n', 'secret token', 'secret\x1b[31m']) {
       assert.throws(
         () => readGitHubToken({ GITHUB_TOKEN: badToken }),
         (err: Error) => {

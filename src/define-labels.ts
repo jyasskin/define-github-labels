@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
+import { readFile as fsReadFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { Octokit } from 'octokit';
 import * as z from 'zod';
-import { readTextFile, writeCliError } from './cli-utils.ts';
+import { writeCliError } from './cli-utils.ts';
 import type { CliIO } from './cli-utils.ts';
 import { LabelSpecSchema, parseLabelSpecs } from './label-types.ts';
 import type { LabelSpec } from './label-types.ts';
@@ -35,26 +36,25 @@ export interface DefineLabelsOptions {
 }
 
 /**
- * Validates and trims a GitHub organization login name so it cannot contain
- * path traversal segments or slash characters.
+ * Validates a GitHub organization login name so it cannot contain path
+ * traversal segments, slash characters, or whitespace.
  *
  * GitHub account and organization names are 1–39 ASCII alphanumeric characters
  * or single hyphens, and cannot begin or end with a hyphen:
  * https://docs.github.com/en/enterprise-cloud@latest/admin/managing-iam/iam-configuration-reference/username-considerations-for-external-authentication
  */
-export function validateOrgName(rawOrg: string): string {
-  const trimmed = rawOrg.trim();
+export function validateOrgName(org: string): string {
   if (
-    trimmed.length === 0 ||
-    trimmed.length > 39 ||
-    !/^[a-zA-Z0-9-]+$/.test(trimmed) ||
-    trimmed.startsWith('-') ||
-    trimmed.endsWith('-') ||
-    trimmed.includes('--')
+    org.length === 0 ||
+    org.length > 39 ||
+    !/^[a-zA-Z0-9-]+$/.test(org) ||
+    org.startsWith('-') ||
+    org.endsWith('-') ||
+    org.includes('--')
   ) {
-    throw new Error(`Invalid GitHub organization name: ${JSON.stringify(rawOrg)}`);
+    throw new Error(`Invalid GitHub organization name: ${JSON.stringify(org)}`);
   }
-  return trimmed;
+  return org;
 }
 
 /**
@@ -63,7 +63,7 @@ export function validateOrgName(rawOrg: string): string {
  */
 export function readGitHubToken(env: NodeJS.ProcessEnv = process.env): string {
   const rawToken = env.GITHUB_TOKEN;
-  if (!rawToken || rawToken.trim().length === 0) {
+  if (!rawToken) {
     throw new Error('Missing GitHub authentication token: set GITHUB_TOKEN in the environment');
   }
   if (/[\s\u0000-\u001f\u007f-\u009f]/.test(rawToken)) {
@@ -252,7 +252,7 @@ export async function runDefineLabelsCli(
     stdout = process.stdout,
     stderr = process.stderr,
     env = process.env,
-    readFile,
+    readFile = (path) => fsReadFile(path, 'utf8'),
     createOctokit = (auth) => new Octokit({ auth }),
   }: Partial<CliIO & { env: NodeJS.ProcessEnv; createOctokit: (token: string) => Octokit }> = {},
 ): Promise<number> {
@@ -272,7 +272,7 @@ export async function runDefineLabelsCli(
       return 0;
     }
 
-    if (!values.org?.trim()) {
+    if (!values.org) {
       throw new Error('Missing required --org <org> flag');
     }
     const org = validateOrgName(values.org);
@@ -283,7 +283,7 @@ export async function runDefineLabelsCli(
       );
     }
 
-    const labelsJsonText = await readTextFile(positionals[0]!, readFile);
+    const labelsJsonText = await readFile(positionals[0]!);
 
     let parsedJson: unknown;
     try {

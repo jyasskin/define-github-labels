@@ -5,7 +5,6 @@ import * as z from 'zod';
 export const LabelSpecSchema = z.object({
   name: z
     .string()
-    .trim()
     .min(1, { error: 'Label name must not be empty' })
     // GitHub's REST API reference does not document a maximum label name length,
     // but GitHub's label form HTML sets `data-maxlength="50"` on
@@ -16,7 +15,6 @@ export const LabelSpecSchema = z.object({
     }),
   color: z
     .string()
-    .trim()
     .regex(/^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i, {
       error: (iss) =>
         `Invalid hex color ${JSON.stringify(String(iss.input))}: expected 3 or 6 hex digits`,
