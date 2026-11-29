@@ -18,4 +18,4 @@ Because "absence of control characters" is not represented in TypeScript's `stri
 ## Decision
 
 Remove `containsControlChars`, `rejectControlChars`, and `rejectTextControlChars` from `src/cli-utils.ts` and all callers across `src/`.
-Keep the whitespace/control-character check in `readGitHubToken` (`src/sync-org-labels.ts`) to guard the HTTP `Authorization` header, keep strict ASCII domain validators for org names, hex colors, and `.js-labels-count`, and rely on `JSON.stringify` and Octokit's URL template encoding at output and API sinks.
+Keep the whitespace/control-character check in `readGitHubToken` (`src/define-labels.ts`) to guard the HTTP `Authorization` header, keep strict ASCII domain validators for org names, hex colors, and `.js-labels-count`, and rely on `JSON.stringify` and Octokit's URL template encoding at output and API sinks.

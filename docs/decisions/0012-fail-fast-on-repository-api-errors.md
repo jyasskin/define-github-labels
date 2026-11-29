@@ -14,7 +14,7 @@ An API failure may stem from a systemic problem (expired token, missing organiza
 
 ## Decision
 
-Abort `syncOrgLabels` (`src/sync-org-labels.ts`) on the first repository or label API error, wrapping the error with `Failed on <org>/<repo>: ...` while preserving `{ cause: error }`.
+Abort `defineLabels` (`src/define-labels.ts`) on the first repository or label API error, wrapping the error with `Failed on <org>/<repo>: ...` while preserving `{ cause: error }`.
 
 ## Consequences
 

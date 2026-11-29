@@ -4,8 +4,8 @@ Two Node.js 26 native TypeScript scripts to ensure a GitHub organization's defau
 
 Because GitHub does not expose an organization's **Repository defaults** labels over REST or GraphQL, this workflow splits into two composable scripts connected by JSON:
 
-1. `src/parse-default-labels.ts`: Extracts default labels from one or more saved `https://github.com/organizations/<org>/settings/repository-defaults` HTML pages into JSON.
-2. `src/sync-org-labels.ts`: Reads that JSON and synchronizes the labels across the organization's repositories via GitHub's REST API (`octokit`).
+1. `src/define-labels.ts`: Reads a labels JSON file and synchronizes those labels across an organization's repositories via GitHub's REST API (`octokit`).
+2. `src/extract-labels-from-org-defaults.ts`: Optional helper that extracts default labels from one or more saved `https://github.com/organizations/<org>/settings/repository-defaults` HTML pages into JSON.
 
 ## Requirements
 
@@ -24,17 +24,17 @@ pnpm install
 
 Open `https://github.com/organizations/<org>/settings/repository-defaults` in a browser while signed in as an organization owner and save the HTML page (`Save Page As...` -> Webpage, HTML Only).
 
-If the organization has multiple pages of default labels (`?page=2`, etc.), save all pages and pass every file to `parse-default-labels.ts`. The parser verifies the total unique label count against the page header's `.js-labels-count` and fails fast if any page is missing.
+If the organization has multiple pages of default labels (`?page=2`, etc.), save all pages and pass every file to `extract-labels-from-org-defaults.ts`. The parser verifies the total unique label count against the page header's `.js-labels-count` and fails fast if any page is missing.
 
 ### 2. Parse HTML to JSON and preview (dry-run)
 
-Parse the saved HTML page(s) to a JSON file, inspect or edit it if desired, and run a dry-run sync (or pass any compatible JSON array of `{ name, color, description? }` objects directly to `--labels` — unknown properties are ignored, and GitHub's 50-character label name limit and [100-character description API limit](https://docs.github.com/en/rest/issues/labels#create-a-label) are validated upfront):
+Parse the saved HTML page(s) to a JSON file, inspect or edit it if desired, and run a dry-run sync (or pass any compatible JSON array of `{ name, color, description? }` objects directly as the positional `<labels-file>` argument — unknown properties are ignored, and GitHub's 50-character label name limit and [100-character description API limit](https://docs.github.com/en/rest/issues/labels#create-a-label) are validated upfront):
 
 ```bash
 export GITHUB_TOKEN="$(gh auth token)"
 
-node src/parse-default-labels.ts page1.html page2.html > labels.json
-node src/sync-org-labels.ts --org <org> --labels labels.json
+node src/extract-labels-from-org-defaults.ts page1.html page2.html > labels.json
+node src/define-labels.ts --org <org> labels.json
 ```
 
 ### 3. Apply changes
@@ -42,7 +42,7 @@ node src/sync-org-labels.ts --org <org> --labels labels.json
 Re-run with `--apply` to create missing labels and update mismatched ones:
 
 ```bash
-node src/sync-org-labels.ts --org <org> --labels labels.json --apply
+node src/define-labels.ts --org <org> --apply labels.json
 ```
 
 ## Authentication & Reconciliation Rules
@@ -52,8 +52,8 @@ node src/sync-org-labels.ts --org <org> --labels labels.json --apply
 - **Label matching & updates**:
   - Matches existing repository labels **case-insensitively**.
   - Creates missing labels, and updates name casing (`new_name`), `color`, and `description` when they differ.
-  - If an organization default label has an empty `description` (`""`), any existing description on the repository's label is **preserved**.
-  - Leaves non-default repository labels untouched.
+  - If a label definition has an empty `description` (`""`), any existing description on the repository's label is **preserved**.
+  - Leaves other repository labels untouched.
 - **Safety & errors**: Runs in dry-run mode unless `--apply` is specified, and **fails fast** on the first GitHub API error.
 
 ## Architecture Decisions

@@ -1,11 +1,11 @@
 # 5. Parse CLI Arguments with Built-in node:util parseArgs
 
 Date: 2026-11-22
-Updated: 2026-11-25
+Updated: 2026-11-28
 
 ## Context
 
-Both `parse-default-labels` and `sync-org-labels` expose a small, flat set of POSIX/GNU flags (booleans, strings, repeatable `--repo` and `--exclude-repo` filters, `-h`/`--help`, and positional HTML file paths) with no subcommands, and both CLIs are tested in-process via `runParseCli` and `runSyncCli` using injected `stdout`, `stderr`, and file I/O hooks.
+Both `extract-labels-from-org-defaults` and `define-labels` expose a small, flat set of POSIX/GNU flags (`--org`, `--apply`, `-h`/`--help`, and positional file paths) with no subcommands, and both CLIs are tested in-process via `runExtractLabelsCli` and `runDefineLabelsCli` using injected `stdout`, `stderr`, and file I/O hooks.
 
 ## Considered Options
 
@@ -15,7 +15,7 @@ Both `parse-default-labels` and `sync-org-labels` expose a small, flat set of PO
 
 ## Decision
 
-Use `parseArgs` from `node:util` in both `src/parse-default-labels.ts` and `src/sync-org-labels.ts`, paired with hand-written `HELP_TEXT` constants, explicit required-flag and mutual-exclusion checks (`--apply` vs `--dry-run`), and injectable I/O interfaces (`ParseCliIO` and `SyncCliIO`) returning numeric exit codes.
+Use `parseArgs` from `node:util` in both `src/extract-labels-from-org-defaults.ts` and `src/define-labels.ts`, paired with hand-written `HELP_TEXT` constants, explicit required-flag/positional checks, and injectable `CliIO` options returning numeric exit codes.
 
 ## Consequences
 

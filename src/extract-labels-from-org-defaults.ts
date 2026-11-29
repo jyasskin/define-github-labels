@@ -65,7 +65,7 @@ function parseLabelEditForm(
  * Extracts and validates GitHub organization default repository labels from one
  * or more saved `organizations/<org>/settings/repository-defaults` HTML pages.
  */
-export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSpec[] {
+export function extractLabelsFromOrgDefaultsHtml(pages: readonly HtmlPageInput[]): LabelSpec[] {
   if (pages.length === 0) {
     throw new Error('At least one HTML input page is required');
   }
@@ -130,7 +130,7 @@ export function parseDefaultLabelsHtml(pages: readonly HtmlPageInput[]): LabelSp
   return labels;
 }
 
-const HELP_TEXT = `Usage: parse-default-labels [options] <html-file> [html-file ...]
+const HELP_TEXT = `Usage: extract-labels-from-org-defaults [options] <html-file> [html-file ...]
 
 Parse one or more saved GitHub organization settings/repository-defaults HTML
 pages and write a normalized JSON array of { name, color, description } objects
@@ -141,9 +141,9 @@ Options:
 `;
 
 /**
- * Runs the `parse-default-labels` CLI with injectable I/O for testing.
+ * Runs the `extract-labels-from-org-defaults` CLI with injectable I/O for testing.
  */
-export async function runParseCli(
+export async function runExtractLabelsCli(
   argv: string[],
   {
     stdout = process.stdout,
@@ -176,7 +176,7 @@ export async function runParseCli(
       pages.push({ source: filePath, html });
     }
 
-    const labels = parseDefaultLabelsHtml(pages);
+    const labels = extractLabelsFromOrgDefaultsHtml(pages);
     const jsonOutput = `${JSON.stringify(labels, null, 2)}\n`;
 
     stdout.write(jsonOutput);
@@ -187,5 +187,5 @@ export async function runParseCli(
 }
 
 if (import.meta.main) {
-  process.exitCode = await runParseCli(process.argv.slice(2));
+  process.exitCode = await runExtractLabelsCli(process.argv.slice(2));
 }

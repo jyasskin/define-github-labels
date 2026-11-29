@@ -4,12 +4,12 @@ import { Octokit } from 'octokit';
 import { parseLabelSpecs } from '../src/label-types.ts';
 import type { LabelSpec } from '../src/label-types.ts';
 import {
+  defineLabels,
   planRepoLabelChanges,
   readGitHubToken,
-  runSyncCli,
-  syncOrgLabels,
+  runDefineLabelsCli,
   validateOrgName,
-} from '../src/sync-org-labels.ts';
+} from '../src/define-labels.ts';
 
 function makeStream() {
   let text = '';
@@ -226,7 +226,7 @@ describe('planRepoLabelChanges', () => {
   });
 });
 
-describe('syncOrgLabels', () => {
+describe('defineLabels', () => {
   const desiredLabels: LabelSpec[] = [
     { name: 'bug', color: 'd73a4a', description: 'Broken' },
     { name: 'triage', color: '006b75', description: '' },
@@ -248,7 +248,7 @@ describe('syncOrgLabels', () => {
     });
 
     const logs: string[] = [];
-    await syncOrgLabels({
+    await defineLabels({
       org: 'w3ctag',
       labels: desiredLabels,
       octokit,
@@ -263,7 +263,7 @@ describe('syncOrgLabels', () => {
       ['/repos/w3ctag/alpha/labels', '/repos/w3ctag/beta/labels'],
     );
     const output = logs.join('\n');
-    assert.match(output, /\[DRY RUN\] Syncing 2 default label\(s\) across 2 repository\(ies\) in w3ctag \(3 skipped\)/);
+    assert.match(output, /\[DRY RUN\] Syncing 2 label\(s\) across 2 repository\(ies\) in w3ctag \(3 skipped\)/);
     assert.match(output, /1 create\(s\) and 1 update\(s\) across 1 of 2 repository\(ies\) \(1 already in sync, 3 skipped\)\. Re-run with --apply/);
   });
 
@@ -279,7 +279,7 @@ describe('syncOrgLabels', () => {
       },
     });
 
-    await syncOrgLabels({
+    await defineLabels({
       org: 'w3ctag',
       labels: [
         { name: 'agenda+', color: 'fba711', description: 'Add to agenda' },
@@ -332,15 +332,15 @@ describe('syncOrgLabels', () => {
     });
 
     await assert.rejects(
-      () => syncOrgLabels({ org: 'w3ctag', labels: desiredLabels, octokit, apply: true }),
+      () => defineLabels({ org: 'w3ctag', labels: desiredLabels, octokit, apply: true }),
       /Failed on w3ctag\/alpha: Resource not accessible/,
     );
     assert.equal(requests.some((r) => r.url.includes('/beta/')), false);
   });
 });
 
-describe('runSyncCli', () => {
-  it('reads labels JSON from --labels <file> and passes GITHUB_TOKEN and --apply', async () => {
+describe('runDefineLabelsCli', () => {
+  it('reads labels JSON from positional <labels-file> and passes GITHUB_TOKEN and --apply', async () => {
     const labelsJson = JSON.stringify([
       { name: 'bug', color: '#D73A4A', description: 'Something broke' },
     ]);
@@ -352,7 +352,7 @@ describe('runSyncCli', () => {
     });
     let receivedToken = '';
 
-    const code = await runSyncCli(['--org', 'w3ctag', '--labels', 'labels.json', '--apply'], {
+    const code = await runDefineLabelsCli(['--org', 'w3ctag', '--apply', 'labels.json'], {
       stdout: stdout.stream,
       stderr: stderr.stream,
       env: { GITHUB_TOKEN: 'secret-token' },
@@ -382,17 +382,17 @@ describe('runSyncCli', () => {
     );
   });
 
-  it('rejects invalid CLI inputs and missing --labels', async () => {
+  it('rejects invalid CLI inputs, missing <labels-file>, and extra positionals', async () => {
     const cases: Array<{ argv: string[]; readFile?: () => Promise<string>; pattern: RegExp }> = [
-      { argv: ['--org', '../evil', '--labels', 'labels.json'], pattern: /Invalid GitHub organization name/ },
-      { argv: ['--org', 'w3ctag'], pattern: /Missing required -l\/--labels/ },
-      { argv: ['--org', 'w3ctag', '--labels', 'labels.json', 'extra'], pattern: /positional/i },
+      { argv: ['--org', '../evil', 'labels.json'], pattern: /Invalid GitHub organization name/ },
+      { argv: ['--org', 'w3ctag'], pattern: /Expected a single <labels-file> argument, got 0/ },
+      { argv: ['--org', 'w3ctag', 'labels.json', 'extra.json'], pattern: /Expected a single <labels-file> argument, got 2/ },
     ];
 
     for (const { argv, readFile, pattern } of cases) {
       const stdout = makeStream();
       const stderr = makeStream();
-      const code = await runSyncCli(argv, {
+      const code = await runDefineLabelsCli(argv, {
         stdout: stdout.stream,
         stderr: stderr.stream,
         env: { GITHUB_TOKEN: 'secret-token' },

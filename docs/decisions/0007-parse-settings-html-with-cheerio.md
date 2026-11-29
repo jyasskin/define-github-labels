@@ -10,14 +10,14 @@ Observed pages vary `<input>` attribute ordering (`value=` before or after `name
 ## Considered Options
 
 - **Ad-hoc regular expressions** — Too fragile across reordered attributes, `>` inside quoted attribute values, HTML entities, and spoofed markup in comments or `<script>` blocks.
-- **Custom zero-dependency HTML scanner and entity decoder** — Built initially (~332 lines in `src/parse-default-labels.ts`), avoiding runtime dependencies, but accounted for roughly 60% of the parser file, decoded only a small subset of named entities, and required maintaining a custom tokenizer.
+- **Custom zero-dependency HTML scanner and entity decoder** — Built initially (~332 lines in `src/extract-labels-from-org-defaults.ts`), avoiding runtime dependencies, but accounted for roughly 60% of the parser file, decoded only a small subset of named entities, and required maintaining a custom tokenizer.
 - **Non-WHATWG lightweight DOM parsers (`linkedom`, `node-html-parser`) or `jsdom`** — Non-WHATWG parsers risk diverging from browsers on GitHub's unmatched `</option></form>` tags and nested `<form>` markup, while `jsdom` pulls in full browser DOM emulation unnecessary for static extraction.
 - **Direct `parse5` AST walk** — Lighter transitive dependency graph than `cheerio`, but requires ~50–60 lines of manual tree walking and class/attribute helpers instead of CSS selectors.
 - **`cheerio` (backed by `parse5`)** — Combines full WHATWG HTML5 parsing with concise selector queries.
 
 ## Decision
 
-Parse each saved HTML page in `parseDefaultLabelsHtml` using `cheerio` (`load(page.html)`), remove `<template>` nodes (`$('template').remove()`) so template fragments cannot match CSS selectors, check for sign-in pages via `form[action="/session"]` or `<title>`, validate `.js-labels-count`, and extract label inputs from `form.js-update-label`.
+Parse each saved HTML page in `extractLabelsFromOrgDefaultsHtml` using `cheerio` (`load(page.html)`), remove `<template>` nodes (`$('template').remove()`) so template fragments cannot match CSS selectors, check for sign-in pages via `form[action="/session"]` or `<title>`, validate `.js-labels-count`, and extract label inputs from `form.js-update-label`.
 
 ## Consequences
 

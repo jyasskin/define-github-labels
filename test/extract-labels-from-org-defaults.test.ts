@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, it } from 'node:test';
-import { parseDefaultLabelsHtml, runParseCli } from '../src/parse-default-labels.ts';
+import { extractLabelsFromOrgDefaultsHtml, runExtractLabelsCli } from '../src/extract-labels-from-org-defaults.ts';
 
 function makeStream() {
   let text = '';
@@ -28,7 +28,7 @@ function makeLabelsPage(count: string | number, ...forms: string[]): string {
   return `<span class="js-labels-count">${count}</span>\n${forms.join('\n')}`;
 }
 
-describe('parseDefaultLabelsHtml', () => {
+describe('extractLabelsFromOrgDefaultsHtml', () => {
   it('decodes HTML character references and replaces &#0; with U+FFFD', () => {
     const html = makeLabelsPage(
       2,
@@ -45,7 +45,7 @@ describe('parseDefaultLabelsHtml', () => {
         description: 'keep &#0; safe',
       }),
     );
-    assert.deepEqual(parseDefaultLabelsHtml([{ source: 'entities.html', html }]), [
+    assert.deepEqual(extractLabelsFromOrgDefaultsHtml([{ source: 'entities.html', html }]), [
       { name: 'bug -> triage', color: 'aabbcc', description: 'A & B 🐛' },
       { name: 'nul-replacement', color: '0075ca', description: 'keep \ufffd safe' },
     ]);
@@ -54,7 +54,7 @@ describe('parseDefaultLabelsHtml', () => {
   it('parses the sanitized single-page GitHub settings fixture', async () => {
     const fixtureUrl = new URL('./fixtures/repository-defaults-single-page.html', import.meta.url);
     const html = await readFile(fixtureUrl, 'utf8');
-    const labels = parseDefaultLabelsHtml([{ source: 'fixture.html', html }]);
+    const labels = extractLabelsFromOrgDefaultsHtml([{ source: 'fixture.html', html }]);
 
     assert.deepEqual(
       labels.map((label) => label.name),
@@ -74,7 +74,7 @@ describe('parseDefaultLabelsHtml', () => {
       </template>
       ${makeLabelsPage(1, makeLabelFormHtml({ id: '1', name: 'bug', color: '#d73a4a', description: 'Real label' }))}
     `;
-    assert.deepEqual(parseDefaultLabelsHtml([{ source: 'page.html', html }]), [
+    assert.deepEqual(extractLabelsFromOrgDefaultsHtml([{ source: 'page.html', html }]), [
       { name: 'bug', color: 'd73a4a', description: 'Real label' },
     ]);
   });
@@ -90,7 +90,7 @@ describe('parseDefaultLabelsHtml', () => {
       makeLabelFormHtml({ id: '2', name: 'docs', color: '#0075ca', description: '' }),
     );
     assert.deepEqual(
-      parseDefaultLabelsHtml([
+      extractLabelsFromOrgDefaultsHtml([
         { source: 'page1.html', html: page1 },
         { source: 'page2.html', html: page2 },
       ]),
@@ -128,12 +128,12 @@ describe('parseDefaultLabelsHtml', () => {
     ];
 
     for (const { pages, pattern } of cases) {
-      assert.throws(() => parseDefaultLabelsHtml(pages), pattern);
+      assert.throws(() => extractLabelsFromOrgDefaultsHtml(pages), pattern);
     }
   });
 });
 
-describe('runParseCli', () => {
+describe('runExtractLabelsCli', () => {
   it('writes parsed JSON to stdout from input file paths', async () => {
     const html = makeLabelsPage(
       1,
@@ -142,7 +142,7 @@ describe('runParseCli', () => {
     const stdout = makeStream();
     const stderr = makeStream();
 
-    const code = await runParseCli(['page1.html'], {
+    const code = await runExtractLabelsCli(['page1.html'], {
       stdout: stdout.stream,
       stderr: stderr.stream,
       readFile: async (path) => {
@@ -162,7 +162,7 @@ describe('runParseCli', () => {
     const stdout = makeStream();
     const stderr = makeStream();
 
-    const code = await runParseCli([], {
+    const code = await runExtractLabelsCli([], {
       stdout: stdout.stream,
       stderr: stderr.stream,
     });

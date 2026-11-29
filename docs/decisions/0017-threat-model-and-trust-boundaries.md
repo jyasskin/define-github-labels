@@ -4,7 +4,7 @@ Date: 2026-11-27
 
 ## Context
 
-`sync-github-org-labels` is a pair of local operator CLIs (`parse-default-labels` and `sync-org-labels`) run by a GitHub organization owner (or CI with an org-scoped token).
+`sync-github-org-labels` is a pair of local operator CLIs (`extract-labels-from-org-defaults` and `define-labels`) run by a GitHub organization owner (or CI with an org-scoped token).
 Security checks need a clear threat model so the codebase defends real trust boundaries without duplicating invariants that TypeScript cannot enforce across internal calls.
 
 ### Inputs and Trust Levels

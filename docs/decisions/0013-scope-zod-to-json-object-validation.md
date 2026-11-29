@@ -5,7 +5,7 @@ Updated: 2026-11-28
 
 ## Context
 
-`parse-default-labels` and `sync-org-labels` validate two different kinds of inputs: structured label objects and arrays (`{ name, color, description, ... }`, from external JSON files or GitHub REST API responses) and top-level CLI/environment strings.
+`extract-labels-from-org-defaults` and `define-labels` validate two different kinds of inputs: structured label objects and arrays (`{ name, color, description, ... }`, from external JSON files or GitHub REST API responses) and top-level CLI/environment strings.
 
 ## Considered Options
 
@@ -16,7 +16,7 @@ Updated: 2026-11-28
 
 ## Decision
 
-Use `zod` for `LabelSpecSchema` (`z.object(...)`) and `z.array(LabelSpecSchema)` in `src/label-types.ts` (`parseLabelSpecs`) and `src/sync-org-labels.ts` (normalizing `issues.listLabelsForRepo` responses), inferring `LabelSpec` from the schema, stripping unknown object properties, normalizing hex colors, and defaulting nullish descriptions to `""`.
+Use `zod` for `LabelSpecSchema` (`z.object(...)`) and `z.array(LabelSpecSchema)` in `src/label-types.ts` (`parseLabelSpecs`) and `src/define-labels.ts` (normalizing `issues.listLabelsForRepo` responses), inferring `LabelSpec` from the schema, stripping unknown object properties, normalizing hex colors, and defaulting nullish descriptions to `""`.
 Validate top-level CLI and environment strings with plain TypeScript functions.
 
 ## Consequences

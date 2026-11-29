@@ -8,12 +8,12 @@
     "node": ">=26.0.0"
   },
   "bin": {
-    "parse-default-labels": "./src/parse-default-labels.ts",
-    "sync-org-labels": "./src/sync-org-labels.ts"
+    "define-labels": "./src/define-labels.ts",
+    "extract-labels-from-org-defaults": "./src/extract-labels-from-org-defaults.ts"
   },
   "scripts": {
-    "parse-default-labels": "node src/parse-default-labels.ts",
-    "sync-org-labels": "node src/sync-org-labels.ts",
+    "define-labels": "node src/define-labels.ts",
+    "extract-labels-from-org-defaults": "node src/extract-labels-from-org-defaults.ts",
     "test": "node --test 'test/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },

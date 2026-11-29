@@ -5,7 +5,7 @@ Updated: 2026-11-27
 
 ## Context
 
-A single `sync-org-labels` invocation can create or update labels across dozens or hundreds of repositories in an organization.
+A single `define-labels` invocation can create or update labels across dozens or hundreds of repositories in an organization.
 
 ## Considered Options
 
@@ -16,8 +16,8 @@ A single `sync-org-labels` invocation can create or update labels across dozens 
 
 ## Decision
 
-Default `syncOrgLabels` and `runSyncCli` (`src/sync-org-labels.ts`) to dry-run mode—fetching repository and label state and printing all planned creates and updates without mutating GitHub—unless `--apply` is passed.
+Default `defineLabels` and `runDefineLabelsCli` (`src/define-labels.ts`) to dry-run mode—fetching repository and label state and printing all planned creates and updates without mutating GitHub—unless `--apply` is passed.
 
 ## Consequences
 
-Even in dry-run mode, `sync-org-labels` requires a valid token and performs read API calls across all targeted repositories so the preview reflects live repository state.
+Even in dry-run mode, `define-labels` requires a valid token and performs read API calls across all targeted repositories so the preview reflects live repository state.

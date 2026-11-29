@@ -17,4 +17,4 @@ GitHub's REST API rejects label writes on archived or disabled repositories, whi
 
 ## Decision
 
-Select target repositories in `syncOrgLabels` (`src/sync-org-labels.ts`) by filtering out archived, disabled, and forked repositories (keeping private repositories and repositories with Issues disabled) and sorting the remaining repositories alphabetically by name.
+Select target repositories in `defineLabels` (`src/define-labels.ts`) by filtering out archived, disabled, and forked repositories (keeping private repositories and repositories with Issues disabled) and sorting the remaining repositories alphabetically by name.

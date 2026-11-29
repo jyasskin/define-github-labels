@@ -26,7 +26,7 @@ export type PlannedLabelChange =
       diff: string;
     };
 
-export interface SyncOrgLabelsOptions {
+export interface DefineLabelsOptions {
   org: string;
   labels: readonly LabelSpec[];
   octokit: Octokit;
@@ -137,7 +137,7 @@ export function planRepoLabelChanges(
  * Synchronizes `labels` across all targeted repositories in `org`.
  * Aborts immediately on the first GitHub API error.
  */
-export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void> {
+export async function defineLabels(options: DefineLabelsOptions): Promise<void> {
   const org = validateOrgName(options.org);
   const apply = options.apply ?? false;
   const log = options.log ?? (() => {});
@@ -156,7 +156,7 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void
 
   const prefix = apply ? '[APPLY]' : '[DRY RUN]';
   log(
-    `${prefix} Syncing ${options.labels.length} default label(s) across ${targets.length} repository(ies) in ${org} (${skippedCount} skipped).`,
+    `${prefix} Syncing ${options.labels.length} label(s) across ${targets.length} repository(ies) in ${org} (${skippedCount} skipped).`,
   );
 
   let reposWithChanges = 0;
@@ -230,24 +230,23 @@ export async function syncOrgLabels(options: SyncOrgLabelsOptions): Promise<void
   );
 }
 
-const HELP_TEXT = `Usage: sync-org-labels --org <org> --labels <file> [options]
+const HELP_TEXT = `Usage: define-labels --org <org> [options] <labels-file>
 
-Ensure all default labels from JSON input exist with matching casing, color,
+Ensure all labels from a JSON file exist with matching casing, color,
 and description across a GitHub organization's repositories.
 
 Authenticates strictly via the GITHUB_TOKEN environment variable.
 
 Options:
-      --org <org>      Target GitHub organization (required)
-  -l, --labels <file>  Path to labels JSON file (required)
-      --apply          Write label changes to GitHub (default is dry-run)
-  -h, --help           Show this help message
+      --org <org>  Target GitHub organization (required)
+      --apply      Write label changes to GitHub (default is dry-run)
+  -h, --help       Show this help message
 `;
 
 /**
- * Runs the `sync-org-labels` CLI with injectable I/O for testing.
+ * Runs the `define-labels` CLI with injectable I/O for testing.
  */
-export async function runSyncCli(
+export async function runDefineLabelsCli(
   argv: string[],
   {
     stdout = process.stdout,
@@ -258,12 +257,11 @@ export async function runSyncCli(
   }: Partial<CliIO & { env: NodeJS.ProcessEnv; createOctokit: (token: string) => Octokit }> = {},
 ): Promise<number> {
   try {
-    const { values } = parseArgs({
+    const { values, positionals } = parseArgs({
       args: argv,
-      allowPositionals: false,
+      allowPositionals: true,
       options: {
         org: { type: 'string' },
-        labels: { type: 'string', short: 'l' },
         apply: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
@@ -279,11 +277,13 @@ export async function runSyncCli(
     }
     const org = validateOrgName(values.org);
 
-    if (!values.labels?.trim()) {
-      throw new Error('Missing required -l/--labels <file> flag');
+    if (positionals.length !== 1) {
+      throw new Error(
+        `Expected a single <labels-file> argument, got ${positionals.length}.\n\n${HELP_TEXT}`,
+      );
     }
 
-    const labelsJsonText = await readTextFile(values.labels, readFile);
+    const labelsJsonText = await readTextFile(positionals[0]!, readFile);
 
     let parsedJson: unknown;
     try {
@@ -297,7 +297,7 @@ export async function runSyncCli(
     const token = readGitHubToken(env);
     const octokit = createOctokit(token);
 
-    await syncOrgLabels({
+    await defineLabels({
       org,
       labels,
       octokit,
@@ -312,5 +312,5 @@ export async function runSyncCli(
 }
 
 if (import.meta.main) {
-  process.exitCode = await runSyncCli(process.argv.slice(2));
+  process.exitCode = await runDefineLabelsCli(process.argv.slice(2));
 }

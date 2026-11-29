@@ -15,7 +15,7 @@ GitHub treats label names within a repository as case-insensitive unique keys, r
 
 ## Decision
 
-In `planRepoLabelChanges` (`src/sync-org-labels.ts`), match desired labels against existing repository labels case-insensitively: create missing labels, rename casing mismatches via `new_name`, update mismatched colors and non-empty descriptions, preserve an existing repository label description when the desired default description is `""`, and leave non-default repository labels untouched.
+In `planRepoLabelChanges` (`src/define-labels.ts`), match desired labels against existing repository labels case-insensitively: create missing labels, rename casing mismatches via `new_name`, update mismatched colors and non-empty descriptions, preserve an existing repository label description when the desired default description is `""`, and leave non-default repository labels untouched.
 
 ## Consequences
 

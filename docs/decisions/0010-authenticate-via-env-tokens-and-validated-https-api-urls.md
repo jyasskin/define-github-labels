@@ -5,7 +5,7 @@ Updated: 2026-11-27
 
 ## Context
 
-`sync-org-labels` authenticates to GitHub's REST API with a personal access token or GitHub App installation token.
+`define-labels` authenticates to GitHub's REST API with a personal access token or GitHub App installation token.
 Careless credential input or error formatting can expose secrets in process listings, shell history, or error logs.
 
 ## Considered Options
@@ -17,5 +17,5 @@ Careless credential input or error formatting can expose secrets in process list
 
 ## Decision
 
-Read authentication tokens strictly from `GITHUB_TOKEN` in `readGitHubToken` (`src/sync-org-labels.ts`), rejecting empty tokens or tokens containing whitespace or control characters without echoing the token value in error messages.
+Read authentication tokens strictly from `GITHUB_TOKEN` in `readGitHubToken` (`src/define-labels.ts`), rejecting empty tokens or tokens containing whitespace or control characters without echoing the token value in error messages.
 Use Octokit's default `https://api.github.com` endpoint without a `--api-url` override.
