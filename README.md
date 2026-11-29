@@ -7,6 +7,11 @@ Because GitHub does not expose an organization's **Repository defaults** labels 
 1. `src/define-labels.ts`: Reads a labels JSON file and synchronizes those labels across an organization's repositories via GitHub's REST API (`octokit`).
 2. `src/extract-labels-from-org-defaults.ts`: Optional helper that extracts default labels from one or more saved `https://github.com/organizations/<org>/settings/repository-defaults` HTML pages into JSON.
 
+## LLM Use
+
+LLMs (Gemini) wrote almost all of the code, tests, and documentation (including the architecture decision records) in this repository.
+I reviewed the code and ADRs, but not the tests, paying the most attention to parts that could change Github state.
+
 ## Requirements
 
 - **Node.js 26 LTS** (uses native TypeScript execution and `import.meta.main`; see `.nvmrc`)
